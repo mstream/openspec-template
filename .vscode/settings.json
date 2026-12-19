@@ -1,0 +1,11 @@
+{
+  "files.readonlyInclude": {
+    "src/**": true,
+    "tests/**": true,
+    "openspec/spec-lock.json": true
+  },
+  "files.readonlyExclude": {
+    "src/.gitkeep": true,
+    "tests/.gitkeep": true
+  }
+}

@@ -1,0 +1,63 @@
+schema: spec-as-source
+
+context: |
+  This repository uses a strict Spec-as-Source development model inspired by Tessl
+  and implemented on top of OpenSpec.
+
+  Core invariants:
+  - Specifications under `openspec/specs/` are the single source of truth.
+  - Human developers edit ONLY specifications (`openspec/**`) and repository docs/config.
+  - Coding agents EXCLUSIVELY generate and edit `src/**` and `tests/**`.
+  - Every generated non-binary file in `src/**` and `tests/**` MUST contain a
+    `GENERATED FROM SPEC: openspec/specs/<capability>/spec.md` header within its
+    first 20 lines, using the file's native comment syntax.
+  - Every requirement in a canonical spec MUST carry a globally unique ID in the
+    format `[REQ-XXX]`, use RFC 2119 keywords (`SHALL` or `MUST`), and include at
+    least one `#### Scenario:` with `- **WHEN**` and `- **THEN**`.
+  - Every `[REQ-XXX]` MUST be referenced in at least one linked `@test` file.
+  - Every canonical spec MUST be sufficient to pass the Rebuild Test: deleting all
+    `src/**` and `tests/**` files and regenerating them solely from `openspec/specs/`
+    MUST produce a functionally equivalent, passing implementation.
+  - After generating or updating code/tests and archiving delta specs into
+    `openspec/specs/`, agents MUST update `openspec/spec-lock.json` via
+    `python3 scripts/spec_guard.py lock --agent <agent-name>` and verify zero drift.
+  - Never bypass local git hooks (`--no-verify`) and never alter `openspec/spec-lock.json`
+    by hand.
+
+rules:
+  proposal:
+    - "Clearly state the problem, scope (in and out), and affected capabilities."
+    - "Never prescribe hand-editing code directly; changes flow through specs first."
+    - "Note whether existing `[REQ-XXX]` requirements are added, modified, removed, or renamed."
+  specs:
+    - "Use ONLY valid OpenSpec delta headings: `## ADDED Requirements`, `## MODIFIED Requirements`, `## REMOVED Requirements`, `## RENAMED Requirements`."
+    - "Prefix every requirement header with a unique ID: `### Requirement: [REQ-XXX] <Short Title>`."
+    - "Use RFC 2119 normative language (`SHALL` or `MUST`) in every requirement body."
+    - "Include at least one `#### Scenario:` with `- **WHEN**` and `- **THEN**` for every added or modified requirement."
+    - "Record intended target files as HTML comments (`<!-- @generate src/... -->` and `<!-- @test tests/... -->`) so delta specs stay compatible with `openspec validate --strict`."
+    - "Write unambiguous, implementation-complete requirements that pass the Rebuild Test."
+  design:
+    - "Document public interfaces, data models, invariants, error handling, and edge cases."
+    - "List the exact `@generate` code paths (`src/**`) and `@test` test paths (`tests/**`) owned by each capability spec."
+    - "Keep architectural decisions self-contained so a fresh agent can regenerate the module without prior chat history."
+  tasks:
+    - "Break work into small, verifiable generation and test tasks mapped to `[REQ-XXX]` IDs."
+    - "Always conclude with archiving deltas to `openspec/specs/`, locking with `scripts/spec_guard.py lock`, running `scripts/spec_guard.py verify --strict`, and running `./scripts/run-tests.sh`."
+
+operations:
+  apply:
+    guidance:
+      - "Set `SPEC_AGENT=<your-agent-name>` before committing any changes to `src/**` or `tests/**`."
+      - "Only create or edit files declared under `### Targets` (`@generate` / `@test`) in the owning canonical spec."
+      - "Include `GENERATED FROM SPEC: openspec/specs/<capability>/spec.md — DO NOT EDIT MANUALLY` in the first 20 lines of every generated non-binary file."
+      - "Reference every `[REQ-XXX]` ID from the owning spec in at least one linked `@test` file."
+      - "Never run `git commit --no-verify`."
+      - "Merge/archive the change deltas into `openspec/specs/<capability>/spec.md` so canonical specs match the generated implementation."
+      - "Run `python3 scripts/spec_guard.py lock --agent \"$SPEC_AGENT\"` to regenerate `openspec/spec-lock.json`."
+      - "Run `python3 scripts/spec_guard.py verify --strict` and `./scripts/run-tests.sh` before finishing."
+  archive:
+    guidance:
+      - "Ensure canonical specs in `openspec/specs/<capability>/spec.md` contain ONLY `## Purpose` (with `### Targets`) and `## Requirements` as level-2 headings."
+      - "Confirm `openspec/spec-lock.json` is freshly locked with `python3 scripts/spec_guard.py lock --agent \"$SPEC_AGENT\"` and matches all generated files."
+      - "Confirm no unarchived change directories remain under `openspec/changes/` when shipping generated code edits."
+      - "Keep the completion summary concise and cite the archived change ID and verified requirement IDs."

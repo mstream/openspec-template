@@ -1,0 +1,11 @@
+# Protects the specification constitution, enforcement scripts, and CI gates
+# from unauthorized changes via GitHub Branch Protection ("Require review from Code Owners").
+
+/openspec/specs/**              @mstream
+/openspec/config.yaml           @mstream
+/openspec/spec-policy.json      @mstream
+/openspec/schemas/**            @mstream
+/AGENTS.md                      @mstream
+/scripts/                       @mstream
+/.githooks/                     @mstream
+/.github/workflows/             @mstream

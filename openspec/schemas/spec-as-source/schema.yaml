@@ -1,0 +1,46 @@
+name: spec-as-source
+version: 1
+description: Tessl-inspired Spec-as-Source workflow where specs are the single source of truth and only coding agents edit src/ and tests/.
+
+artifacts:
+  - id: proposal
+    generates: proposal.md
+    description: Change intent, scope, and affected capabilities before drafting specs
+    template: proposal.md
+    requires: []
+
+  - id: specs
+    generates: specs/**/*.md
+    description: OpenSpec delta specifications with [REQ-XXX] IDs, RFC 2119 rules, and testable scenarios
+    template: spec.md
+    requires:
+      - proposal
+
+  - id: design
+    generates: design.md
+    description: Technical interfaces, data models, error contracts, and @generate/@test target mappings
+    template: design.md
+    requires:
+      - specs
+
+  - id: tasks
+    generates: tasks.md
+    description: Ordered agent generation tasks ending with archive, lock, verify, and test gates
+    template: tasks.md
+    requires:
+      - design
+
+apply:
+  requires:
+    - tasks
+  tracks: tasks.md
+  instruction: |
+    Execute this change under the Spec-as-Source contract:
+    1. Export `SPEC_AGENT=<your-agent-id>` in your shell (for example, `SPEC_AGENT=claude-code`).
+    2. Generate or update ONLY the code and test files declared in `@generate` and `@test` targets for the affected capability specs.
+    3. Place `GENERATED FROM SPEC: openspec/specs/<capability>/spec.md — DO NOT EDIT MANUALLY` within the first 20 lines of every generated non-binary file in `src/` and `tests/`, using the file's native comment syntax.
+    4. Ensure every `[REQ-XXX]` requirement ID in each canonical spec is referenced in at least one linked `@test` file.
+    5. Apply/archive the delta specs into `openspec/specs/<capability>/spec.md` (keeping only `## Purpose` with `### Targets` and `## Requirements` as level-2 headings), and archive the change folder with `openspec archive <change-id>` (or move it under `openspec/changes/archive/`).
+    6. Regenerate the lockfile with `python3 scripts/spec_guard.py lock --agent "$SPEC_AGENT"`.
+    7. Run `python3 scripts/spec_guard.py verify --strict` and `./scripts/run-tests.sh` and fix any failure before completing.
+    8. Commit with `SPEC_AGENT` set so the `Generated-By: <agent-id>` trailer is recorded automatically. Never use `--no-verify`.

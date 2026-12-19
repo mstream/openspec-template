@@ -1,0 +1,9 @@
+# Mark generated implementation, tests, and lockfile so GitHub collapses their
+# diffs in Pull Requests and focuses human review on openspec/** specifications.
+src/** linguist-generated=true
+tests/** linguist-generated=true
+openspec/spec-lock.json linguist-generated=true
+
+# Keep placeholder keep-files visible
+src/.gitkeep -linguist-generated
+tests/.gitkeep -linguist-generated

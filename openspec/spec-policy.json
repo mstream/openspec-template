@@ -1,0 +1,50 @@
+{
+  "schema_version": 1,
+  "spec_dir": "openspec/specs",
+  "changes_dir": "openspec/changes",
+  "archive_dir": "openspec/changes/archive",
+  "lockfile": "openspec/spec-lock.json",
+  "managed_code_dirs": [
+    "src"
+  ],
+  "managed_test_dirs": [
+    "tests"
+  ],
+  "exempt_paths": [
+    "src/.gitkeep",
+    "tests/.gitkeep"
+  ],
+  "generated_header_marker": "GENERATED FROM SPEC:",
+  "generated_header_max_lines": 20,
+  "require_generated_header": true,
+  "require_spec_lock": true,
+  "require_requirement_traceability": true,
+  "require_agent_provenance": true,
+  "require_spec_change_with_code_change": true,
+  "forbid_unarchived_changes_with_code_edits": true,
+  "agent_name_pattern": "^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$",
+  "binary_extensions_skip_header": [
+    ".png",
+    ".jpg",
+    ".jpeg",
+    ".gif",
+    ".webp",
+    ".ico",
+    ".pdf",
+    ".zip",
+    ".tar",
+    ".gz",
+    ".wasm",
+    ".bin",
+    ".woff",
+    ".woff2",
+    ".ttf",
+    ".otf",
+    ".eot",
+    ".mp3",
+    ".mp4",
+    ".mov",
+    ".avi"
+  ],
+  "test_command": ""
+}

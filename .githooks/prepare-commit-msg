@@ -1,0 +1,66 @@
+#!/usr/bin/env sh
+set -eu
+
+MSG_FILE="$1"
+COMMIT_SOURCE="${2:-}"
+
+# Do not mutate merge or squash commit messages.
+case "$COMMIT_SOURCE" in
+  merge|squash) exit 0 ;;
+esac
+
+AGENT="${SPEC_AGENT:-}"
+if [ -z "$AGENT" ]; then
+  exit 0
+fi
+
+REPO_ROOT="$(git rev-parse --show-toplevel)"
+
+python3 - "$REPO_ROOT" "$MSG_FILE" "$AGENT" <<'PY'
+import sys
+from pathlib import Path
+
+repo_root = Path(sys.argv[1]).resolve()
+msg_path = Path(sys.argv[2])
+agent = sys.argv[3].strip()
+
+sys.path.insert(0, str(repo_root / "scripts"))
+import spec_guard  # noqa: E402
+
+policy = spec_guard.load_policy(repo_root)
+if not spec_guard.validate_agent_name(agent, policy):
+    sys.exit(0)
+
+staged = spec_guard._get_staged_files(repo_root)
+if not any(spec_guard.is_managed_path(f, policy) for f in staged):
+    sys.exit(0)
+
+text = msg_path.read_text(encoding="utf-8", errors="replace")
+trailers = spec_guard.parse_trailers(text)
+if trailers.get("generated-by"):
+    sys.exit(0)
+
+# Preserve git comment block at the bottom if present.
+lines = text.splitlines(keepends=True)
+comment_idx = len(lines)
+for i, line in enumerate(lines):
+    if line.startswith("#"):
+        comment_idx = i
+        break
+
+body = "".join(lines[:comment_idx]).rstrip("\r\n")
+comments = "".join(lines[comment_idx:])
+
+trailer_line = f"Generated-By: {agent}\n"
+if body:
+    existing_trailers = spec_guard.parse_trailers(body)
+    sep = "\n" if existing_trailers else "\n\n"
+    new_text = f"{body}{sep}{trailer_line}"
+else:
+    new_text = f"\n{trailer_line}"
+
+if comments:
+    new_text = f"{new_text}\n{comments}"
+
+msg_path.write_text(new_text, encoding="utf-8")
+PY
