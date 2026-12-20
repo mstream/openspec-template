@@ -19,7 +19,11 @@ jobs:
     runs-on: ubuntu-latest
     env:
       ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+      ANTHROPIC_MODEL: ${{ vars.ANTHROPIC_MODEL }}
       OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      OPENAI_MODEL: ${{ vars.OPENAI_MODEL }}
+      GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
+      GEMINI_MODEL: ${{ vars.GEMINI_MODEL }}
       BASE_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.base.sha || '' }}
       HEAD_SHA: ${{ github.event_name == 'pull_request' && github.event.pull_request.head.sha || github.sha }}
     steps:
@@ -36,12 +40,12 @@ jobs:
       - name: Check API key availability
         id: check-key
         run: |
-          if [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${OPENAI_API_KEY:-}" ]; then
+          if [ -n "${ANTHROPIC_API_KEY:-}" ] || [ -n "${OPENAI_API_KEY:-}" ] || [ -n "${GEMINI_API_KEY:-}" ]; then
             echo "enabled=true" >> "$GITHUB_OUTPUT"
           else
             echo "enabled=false" >> "$GITHUB_OUTPUT"
             echo "## Spec-as-Source Semantic Drift Audit: **SKIPPED**" >> "$GITHUB_STEP_SUMMARY"
-            echo "Configure \`ANTHROPIC_API_KEY\` or \`OPENAI_API_KEY\` in repository secrets to enable automated LLM drift auditing." >> "$GITHUB_STEP_SUMMARY"
+            echo "Configure \`ANTHROPIC_API_KEY\`, \`OPENAI_API_KEY\`, or \`GEMINI_API_KEY\` in repository secrets to enable automated LLM drift auditing." >> "$GITHUB_STEP_SUMMARY"
             echo "No LLM API key secret configured — skipping semantic drift audit."
           fi
 

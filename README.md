@@ -17,7 +17,7 @@ A language-agnostic GitHub repository template combining **OpenSpec** with a **T
 | 2. Local Fast-Feedback Hooks | `.githooks/pre-commit`, `prepare-commit-msg`, `commit-msg`, `pre-push` | Direct human edits to `src/`/`tests/` (requires `SPEC_AGENT`), partial staging, missing `Generated-By:` trailers, pushing unlocked/drifted code |
 | 3. Deterministic Integrity Engine | `scripts/spec_guard.py` + `openspec/spec-lock.json` (Python 3 stdlib, zero pip deps) | Hash drift, orphan files, missing/wrong `GENERATED FROM SPEC:` headers, invalid spec format, untraced `[REQ-XXX]` requirements, code edits without spec updates, unarchived changes |
 | 4. CI Enforcement | `.github/workflows/spec-guard.yml` + `@fission-ai/openspec` strict CLI validation | Hook bypasses (`--no-verify`), cross-commit drift, schema regressions, failing test suites |
-| 5. Optional Semantic Audit | `.github/workflows/spec-semantic-audit.yml` + `scripts/semantic_audit.py` | Subtle semantic mismatches between spec intent and generated code/tests (runs automatically when `ANTHROPIC_API_KEY` or `OPENAI_API_KEY` secret is set) |
+| 5. Optional Semantic Audit | `.github/workflows/spec-semantic-audit.yml` + `scripts/semantic_audit.py` | Subtle semantic mismatches between spec intent and generated code/tests (runs automatically when `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY` secret is set) |
 
 ---
 
@@ -113,9 +113,10 @@ After creating a repository from this template, enable a **Branch Ruleset** (or 
 By default, `.github/workflows/spec-semantic-audit.yml` **skips cleanly** when no LLM API key is configured. To enable automated semantic checks on pull requests touching `openspec/specs/**`, `src/**`, or `tests/**`:
 
 1. Open **Settings → Secrets and variables → Actions** in GitHub.
-2. Add either:
-   - `ANTHROPIC_API_KEY` (optional variable/env override: `ANTHROPIC_MODEL`, default `claude-sonnet-4-20250514`), or
-   - `OPENAI_API_KEY` (optional variable/env override: `OPENAI_MODEL`, default `gpt-4o`).
+2. Add one of:
+   - `ANTHROPIC_API_KEY` (optional variable/env override: `ANTHROPIC_MODEL`, default `claude-sonnet-4-20250514`),
+   - `OPENAI_API_KEY` (optional variable/env override: `OPENAI_MODEL`, default `gpt-4o`), or
+   - `GEMINI_API_KEY` (optional variable/env override: `GEMINI_MODEL`, default `gemini-3.8-flash`).
 3. On subsequent PRs, the workflow audits changed specs against their locked code/tests, posts a summary comment, and fails the check if semantic drift is found.
 
 ---

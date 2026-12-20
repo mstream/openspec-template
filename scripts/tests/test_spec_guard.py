@@ -533,7 +533,11 @@ class TestSemanticAudit(unittest.TestCase):
 
     def test_skips_gracefully_without_api_key(self) -> None:
         report = self.repo / "audit.md"
-        with mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": ""}, clear=False):
+        with mock.patch.dict(
+            os.environ,
+            {"ANTHROPIC_API_KEY": "", "OPENAI_API_KEY": "", "GEMINI_API_KEY": ""},
+            clear=False,
+        ):
             code = semantic_audit.main(
                 [
                     "--root",
@@ -587,7 +591,11 @@ class TestSemanticAudit(unittest.TestCase):
         )
 
         with (
-            mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-test", "OPENAI_API_KEY": ""}, clear=False),
+            mock.patch.dict(
+                os.environ,
+                {"ANTHROPIC_API_KEY": "sk-test", "OPENAI_API_KEY": "", "GEMINI_API_KEY": ""},
+                clear=False,
+            ),
             mock.patch.object(semantic_audit, "call_anthropic", return_value=pass_json),
         ):
             rc_pass = semantic_audit.main(
@@ -606,7 +614,11 @@ class TestSemanticAudit(unittest.TestCase):
         self.assertIn("**PASS**", pass_report.read_text(encoding="utf-8"))
 
         with (
-            mock.patch.dict(os.environ, {"ANTHROPIC_API_KEY": "sk-test", "OPENAI_API_KEY": ""}, clear=False),
+            mock.patch.dict(
+                os.environ,
+                {"ANTHROPIC_API_KEY": "sk-test", "OPENAI_API_KEY": "", "GEMINI_API_KEY": ""},
+                clear=False,
+            ),
             mock.patch.object(semantic_audit, "call_anthropic", return_value=fail_json),
         ):
             rc_fail = semantic_audit.main(
@@ -625,6 +637,136 @@ class TestSemanticAudit(unittest.TestCase):
         fail_md = fail_report.read_text(encoding="utf-8")
         self.assertIn("**FAIL**", fail_md)
         self.assertIn("whitespace not trimmed", fail_md)
+
+    def test_mocked_gemini_pass_fail_and_model_override(self) -> None:
+        pass_report = self.repo / "gemini-pass.md"
+        fail_report = self.repo / "gemini-fail.md"
+
+        pass_json = json.dumps(
+            {
+                "status": "PASS",
+                "summary": "Implementation matches [REQ-001].",
+                "missing_requirements": [],
+                "contradictions": [],
+                "unrequested_behavior": [],
+            }
+        )
+        fail_json = json.dumps(
+            {
+                "status": "FAIL",
+                "summary": "Trimming missing.",
+                "missing_requirements": ["[REQ-001] whitespace not trimmed"],
+                "contradictions": [],
+                "unrequested_behavior": [],
+            }
+        )
+
+        env = {
+            "ANTHROPIC_API_KEY": "",
+            "OPENAI_API_KEY": "",
+            "GEMINI_API_KEY": "gemini-test-key",
+            "GEMINI_MODEL": "gemini-4-hydrogen",
+        }
+
+        with (
+            mock.patch.dict(os.environ, env, clear=False),
+            mock.patch.object(semantic_audit, "call_gemini", return_value=pass_json) as mock_call,
+        ):
+            rc_pass = semantic_audit.main(
+                [
+                    "--root",
+                    str(self.repo),
+                    "--base-ref",
+                    self.base_sha,
+                    "--head-ref",
+                    self.head_sha,
+                    "--output-markdown",
+                    str(pass_report),
+                ]
+            )
+        self.assertEqual(rc_pass, 0)
+        mock_call.assert_called_once()
+        self.assertEqual(mock_call.call_args.args[0], "gemini-test-key")
+        self.assertEqual(mock_call.call_args.args[1], "gemini-4-hydrogen")
+        pass_md = pass_report.read_text(encoding="utf-8")
+        self.assertIn("**PASS**", pass_md)
+        self.assertIn("`gemini` / `gemini-4-hydrogen`", pass_md)
+
+        with (
+            mock.patch.dict(os.environ, env, clear=False),
+            mock.patch.object(semantic_audit, "call_gemini", return_value=fail_json),
+        ):
+            rc_fail = semantic_audit.main(
+                [
+                    "--root",
+                    str(self.repo),
+                    "--base-ref",
+                    self.base_sha,
+                    "--head-ref",
+                    self.head_sha,
+                    "--output-markdown",
+                    str(fail_report),
+                ]
+            )
+        self.assertEqual(rc_fail, 1)
+        fail_md = fail_report.read_text(encoding="utf-8")
+        self.assertIn("**FAIL**", fail_md)
+
+    def test_call_gemini_request_and_response_parsing(self) -> None:
+        captured: dict[str, object] = {}
+
+        expected_text = json.dumps(
+            {
+                "status": "PASS",
+                "summary": "All good.",
+                "missing_requirements": [],
+                "contradictions": [],
+                "unrequested_behavior": [],
+            }
+        )
+        response_payload = {
+            "candidates": [
+                {
+                    "content": {
+                        "parts": [
+                            {"text": "internal thought", "thought": True},
+                            {"text": expected_text},
+                        ]
+                    }
+                }
+            ]
+        }
+
+        class FakeResponse:
+            def __enter__(self) -> "FakeResponse":
+                return self
+
+            def __exit__(self, *args: object) -> None:
+                return None
+
+            def read(self) -> bytes:
+                return json.dumps(response_payload).encode("utf-8")
+
+        def fake_urlopen(req: object, timeout: int = 120) -> FakeResponse:
+            captured["req"] = req
+            captured["timeout"] = timeout
+            return FakeResponse()
+
+        with mock.patch.object(semantic_audit.urllib.request, "urlopen", side_effect=fake_urlopen):
+            result = semantic_audit.call_gemini("gm-secret", "models/gemini-3.8-flash", "diff context")
+
+        req = captured["req"]
+        self.assertEqual(
+            req.full_url,  # type: ignore[attr-defined]
+            "https://generativelanguage.googleapis.com/v1beta/models/gemini-3.8-flash:generateContent",
+        )
+        self.assertEqual(req.get_header("X-goog-api-key"), "gm-secret")  # type: ignore[attr-defined]
+        body = json.loads(req.data.decode("utf-8"))  # type: ignore[attr-defined]
+        self.assertIn("systemInstruction", body)
+        self.assertIn("contents", body)
+        self.assertEqual(body["generationConfig"]["responseMimeType"], "application/json")
+        self.assertEqual(result, expected_text)
+        self.assertNotIn("internal thought", result)
 
 
 if __name__ == "__main__":
