@@ -17,6 +17,7 @@ import re
 import subprocess
 import sys
 import urllib.error
+import urllib.parse
 import urllib.request
 from pathlib import Path
 
@@ -25,6 +26,7 @@ MAX_FILE_CHARS = 24_000
 MAX_DIFF_CHARS = 40_000
 DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-4-20250514"
 DEFAULT_OPENAI_MODEL = "gpt-4o"
+DEFAULT_GEMINI_MODEL = "gemini-3.8-flash"
 
 SYSTEM_PROMPT = """You are a strict Spec-as-Source semantic drift auditor.
 Your job is to verify that generated implementation code and tests faithfully and completely satisfy the canonical OpenSpec specifications, without contradictions or unrequested behavior.
@@ -58,15 +60,20 @@ def _run_git(root: Path, *args: str) -> subprocess.CompletedProcess[str]:
 def _detect_provider(requested: str) -> tuple[str, str] | tuple[None, None]:
     anthropic_key = os.environ.get("ANTHROPIC_API_KEY", "").strip()
     openai_key = os.environ.get("OPENAI_API_KEY", "").strip()
+    gemini_key = os.environ.get("GEMINI_API_KEY", "").strip()
 
     if requested == "anthropic":
         return ("anthropic", anthropic_key) if anthropic_key else (None, None)
     if requested == "openai":
         return ("openai", openai_key) if openai_key else (None, None)
+    if requested == "gemini":
+        return ("gemini", gemini_key) if gemini_key else (None, None)
     if anthropic_key:
         return ("anthropic", anthropic_key)
     if openai_key:
         return ("openai", openai_key)
+    if gemini_key:
+        return ("gemini", gemini_key)
     return (None, None)
 
 
@@ -282,6 +289,54 @@ def call_openai(api_key: str, model: str, user_prompt: str) -> str:
     return str(choices[0].get("message", {}).get("content", ""))
 
 
+def call_gemini(api_key: str, model: str, user_prompt: str) -> str:
+    model_id = model.strip().removeprefix("models/")
+    if not model_id:
+        raise ValueError("Gemini model name must not be empty.")
+    url = (
+        "https://generativelanguage.googleapis.com/v1beta/models/"
+        f"{urllib.parse.quote(model_id, safe='')}:generateContent"
+    )
+    payload = {
+        "systemInstruction": {
+            "parts": [{"text": SYSTEM_PROMPT}],
+        },
+        "contents": [
+            {
+                "role": "user",
+                "parts": [{"text": user_prompt}],
+            }
+        ],
+        "generationConfig": {
+            "temperature": 0,
+            "responseMimeType": "application/json",
+        },
+    }
+    req = urllib.request.Request(
+        url,
+        data=json.dumps(payload).encode("utf-8"),
+        headers={
+            "Content-Type": "application/json",
+            "x-goog-api-key": api_key,
+        },
+        method="POST",
+    )
+    with urllib.request.urlopen(req, timeout=120) as resp:
+        data = json.loads(resp.read().decode("utf-8"))
+    candidates = data.get("candidates", [])
+    if not candidates or not isinstance(candidates[0], dict):
+        raise ValueError("Gemini response contained no candidates.")
+    parts = candidates[0].get("content", {}).get("parts", [])
+    texts = [
+        p["text"]
+        for p in parts
+        if isinstance(p, dict) and isinstance(p.get("text"), str) and not p.get("thought")
+    ]
+    if not texts:
+        raise ValueError("Gemini response candidate contained no text parts.")
+    return "\n".join(texts)
+
+
 def _write_outputs(markdown: str, output_path: str | None) -> None:
     if output_path:
         out = Path(output_path)
@@ -300,7 +355,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--head-ref", default="HEAD", help="Git head commit/ref.")
     parser.add_argument(
         "--provider",
-        choices=["auto", "anthropic", "openai"],
+        choices=["auto", "anthropic", "openai", "gemini"],
         default="auto",
         help="LLM provider (default: auto-detect from API key env vars).",
     )
@@ -328,7 +383,7 @@ def main(argv: list[str] | None = None) -> int:
     provider, api_key = _detect_provider(args.provider)
     if not provider or not api_key:
         msg = (
-            "Semantic drift audit skipped: neither `ANTHROPIC_API_KEY` nor `OPENAI_API_KEY` is configured."
+            "Semantic drift audit skipped: none of `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY` is configured."
         )
         if args.require_key:
             print(f"ERROR: {msg}", file=sys.stderr)
@@ -340,9 +395,12 @@ def main(argv: list[str] | None = None) -> int:
     if provider == "anthropic":
         model = os.environ.get("ANTHROPIC_MODEL", "").strip() or DEFAULT_ANTHROPIC_MODEL
         call_fn = call_anthropic
-    else:
+    elif provider == "openai":
         model = os.environ.get("OPENAI_MODEL", "").strip() or DEFAULT_OPENAI_MODEL
         call_fn = call_openai
+    else:
+        model = os.environ.get("GEMINI_MODEL", "").strip() or DEFAULT_GEMINI_MODEL
+        call_fn = call_gemini
 
     try:
         raw_response = call_fn(api_key, model, prompt_context)
