@@ -73,7 +73,6 @@ def _copy_template_infra(dst: Path) -> None:
     for rel in (
         "openspec/config.yaml",
         "openspec/spec-policy.json",
-        "openspec/spec-lock.json",
         "openspec/schemas",
         ".githooks",
         "scripts/spec_guard.py",
@@ -91,6 +90,12 @@ def _copy_template_infra(dst: Path) -> None:
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, target)
+
+    # Start temp repos with an empty lockfile regardless of real repo specs.
+    (dst / "openspec/spec-lock.json").write_text(
+        json.dumps({"schema_version": 1, "specs": {}}, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
     for hook in (dst / ".githooks").iterdir():
         hook.chmod(0o755)
