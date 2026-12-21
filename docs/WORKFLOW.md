@@ -103,10 +103,11 @@ Runs `./spec check` and then `git push -u origin <current-branch>`. `.githooks/p
 
 ## 2. Antigravity Slash Commands
 
-`./spec init` scaffolds four repo-level Antigravity workspace skills under `.agents/skills/<name>/SKILL.md` (committed to git so fresh clones have them immediately) without modifying `openspec/config.yaml` or the `spec-as-source` schema:
+`./spec init` scaffolds five repo-level Antigravity workspace skills under `.agents/skills/<name>/SKILL.md` (committed to git so fresh clones have them immediately) without modifying `openspec/config.yaml` or the `spec-as-source` schema:
 
 | Slash Command | Purpose |
 | --- | --- |
+| `/spec-bootstrap <target platform & tech stack>` | Configures a freshly cloned repo for your stack by updating `openspec/config.yaml`, `openspec/spec-policy.json`, optional test runner scripts, `.gitignore`, and `.github/workflows/spec-guard.yml` without modifying `src/` or `tests/`. |
 | `/spec-draft <change-id> [description]` | Runs `./spec new` if needed, asks clarifying questions, drafts `proposal.md`, delta specs, `design.md`, and `tasks.md`, and validates strictly without touching `src/` or `tests/`. |
 | `/spec-review [change-id or capability]` | Audits an active change or canonical spec for strict format compliance, unique `[REQ-XXX]` IDs, ambiguity, edge cases, and Rebuild Test readiness. |
 | `/spec-implement [change-id]` | Syncs canonical specs, generates code/tests with `GENERATED FROM SPEC:` headers and `[REQ-XXX]` traceability, and runs `./spec finish --agent antigravity`. |

@@ -28,12 +28,12 @@ A language-agnostic GitHub repository template combining **OpenSpec** with a **T
    ```bash
    ./spec init
    ```
-   *(Runs `./scripts/setup.sh` and creates `.agents/skills/*/SKILL.md` for `/spec-draft`, `/spec-review`, `/spec-implement`, and `/spec-refine`.)*
+   *(Runs `./scripts/setup.sh` and creates `.agents/skills/*/SKILL.md` for `/spec-bootstrap`, `/spec-draft`, `/spec-review`, `/spec-implement`, and `/spec-refine`.)*
 3. *(Optional)* Install the OpenSpec CLI locally for interactive proposal/archive commands and local strict CLI validation:
    ```bash
    npm install -g @fission-ai/openspec@latest
    ```
-4. *(Optional)* Configure your language's test command in [`openspec/spec-policy.json`](openspec/spec-policy.json):
+4. *(Optional)* Configure your tech stack by running `/spec-bootstrap <your tech stack>` in Antigravity, or manually edit [`openspec/config.yaml`](openspec/config.yaml) and set `test_command` in [`openspec/spec-policy.json`](openspec/spec-policy.json):
    ```json
    "test_command": "pytest"
    ```
@@ -50,7 +50,7 @@ A language-agnostic GitHub repository template combining **OpenSpec** with a **T
 ```text
 ├── spec                                       # Simplified workflow CLI orchestrating git, openspec, spec_guard, and tests
 ├── AGENTS.md                                  # Universal Spec-as-Source constitution for AI agents
-├── .agents/skills/                            # Repo-level Antigravity slash commands (/spec-draft, /spec-review, /spec-implement, /spec-refine)
+├── .agents/skills/                            # Repo-level Antigravity slash commands (/spec-bootstrap, /spec-draft, /spec-review, /spec-implement, /spec-refine)
 ├── openspec/
 │   ├── config.yaml                            # OpenSpec project config (uses `spec-as-source` schema)
 │   ├── spec-policy.json                       # Machine-readable enforcement policy for spec_guard.py
