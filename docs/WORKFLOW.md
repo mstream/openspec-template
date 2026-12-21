@@ -2,6 +2,19 @@
 
 This guide walks through day-to-day development with OpenSpec and the `spec-as-source` enforcement layer.
 
+The repository includes a **`./spec`** workflow CLI that orchestrates `git`, `openspec`, `scripts/spec_guard.py`, and `./scripts/run-tests.sh` so you don't have to memorize low-level commands. Every mutating command supports `--dry-run`, and `./spec status` always prints the next recommended step.
+
+| Command | Who | Orchestrates |
+| --- | --- | --- |
+| `./spec init` | Human | `./scripts/setup.sh` |
+| `./spec status` | Anyone | Git branch/dirty/upstream state + `spec_guard.py` status + next-step hint |
+| `./spec new <change-id>` | Human | `git checkout -b feat/<change-id>` + `openspec new change <change-id>` (or template scaffold) |
+| `./spec propose [change-id]` | Human | `spec_guard.py validate --strict` + `openspec validate --all --strict` + `git add` + `git commit` |
+| `./spec finish [change-id] --agent <id>` | Agent | Archive change + `spec_guard.py lock` + `spec_guard.py verify --strict` + `openspec validate` + `./scripts/run-tests.sh` + `git add` + `SPEC_AGENT=<id> git commit` |
+| `./spec check` | Anyone | `spec_guard.py validate --strict` + `openspec validate --all --strict` + `spec_guard.py verify --strict` + `./scripts/run-tests.sh` |
+| `./spec push` | Anyone | `./spec check` + `git push -u origin <current-branch>` |
+| `./spec rebuild` | Anyone | Delete non-exempt files in `src/` & `tests/` + print Rebuild Test instructions |
+
 ---
 
 ## 1. End-to-End Feature Workflow
@@ -9,38 +22,27 @@ This guide walks through day-to-day development with OpenSpec and the `spec-as-s
 ### Step A — Human: Draft the Proposal & Specs
 Humans work exclusively inside `openspec/`.
 
-1. Create a branch:
+1. Create a feature branch and scaffold the change:
    ```bash
-   git checkout -b feat/user-greeting
+   ./spec new user-greeting
    ```
-2. Draft the change using the OpenSpec CLI (or copy templates from `openspec/schemas/spec-as-source/templates/`):
-   ```bash
-   openspec new change user-greeting
-   ```
+   *(Pass `--no-branch` to stay on your current branch, or `--branch <name>` for a custom branch name.)*
+
    Fill out:
    - `openspec/changes/user-greeting/proposal.md`
    - `openspec/changes/user-greeting/specs/greeting/spec.md` (delta format using ONLY `## ADDED/MODIFIED/REMOVED/RENAMED Requirements`, `[REQ-XXX]` IDs, `SHALL`/`MUST`, and `#### Scenario:` with `WHEN`/`THEN`)
    - `openspec/changes/user-greeting/design.md`
    - `openspec/changes/user-greeting/tasks.md`
-3. Validate locally:
+2. Validate and commit the proposal (no `SPEC_AGENT` needed because no files under `src/` or `tests/` are touched):
    ```bash
-   python3 scripts/spec_guard.py validate --strict
+   ./spec propose
    ```
-4. Commit the proposal (no `SPEC_AGENT` needed because no files under `src/` or `tests/` are touched):
-   ```bash
-   git add openspec/changes/user-greeting
-   git commit -m "Propose user-greeting specification"
-   ```
+   *(Auto-detects `user-greeting` when it is the only active change; override the commit message with `-m "..."` or validate without committing using `--no-commit`.)*
+
    You can open a spec-only PR for human review before any code is generated!
 
 ### Step B — Coding Agent: Generate Code, Tests, Archive & Lock
 Point your coding agent (Claude Code, Codex, Cursor, Copilot, Gemini, etc.) at `AGENTS.md` and the approved change.
-
-The agent MUST perform:
-
-```bash
-export SPEC_AGENT=claude-code   # Valid pattern: ^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$
-```
 
 1. **Generate code and tests** at the exact declared `@generate` / `@test` paths.
    - Example canonical spec (`openspec/specs/greeting/spec.md`):
@@ -78,51 +80,53 @@ export SPEC_AGENT=claude-code   # Valid pattern: ^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63
          """Verifies [REQ-001]."""
          assert greet("Ada") == "Hello, Ada!"
      ```
-2. **Merge deltas into `openspec/specs/` and archive the change**:
+2. **Archive, lock, verify, run tests, and commit in one command**:
    ```bash
-   openspec archive user-greeting
+   ./spec finish --agent claude-code
    ```
-   (Or move `openspec/changes/user-greeting` into `openspec/changes/archive/user-greeting` after updating `openspec/specs/greeting/spec.md`.)
-3. **Regenerate the lockfile**:
-   ```bash
-   python3 scripts/spec_guard.py lock --agent "$SPEC_AGENT" --change-id user-greeting
-   ```
-4. **Verify zero drift and run tests**:
-   ```bash
-   python3 scripts/spec_guard.py verify --strict
-   ./scripts/run-tests.sh
-   ```
-5. **Commit with `SPEC_AGENT` exported**:
-   ```bash
-   git add openspec src tests
-   git commit -m "Implement user-greeting from spec"
-   ```
-   The `prepare-commit-msg` hook automatically appends `Generated-By: claude-code`.
+   *(Or pass `-m "Implement user-greeting from spec"`, `--no-commit`, or `--skip-tests`.)*
+
+   Under the hood, `./spec finish` runs:
+   - `openspec archive user-greeting --yes` (passing `--skip-specs` if canonical specs already exist, or moving to `openspec/changes/archive/` when `openspec` isn't installed)
+   - `python3 scripts/spec_guard.py lock --agent claude-code --change-id user-greeting`
+   - `python3 scripts/spec_guard.py verify --strict` and `openspec validate --all --strict`
+   - `./scripts/run-tests.sh`
+   - `git add -A -- openspec src tests` and `SPEC_AGENT=claude-code git commit` (never `--no-verify`)
 
 ### Step C — Push & CI Verification
 ```bash
-git push -u origin feat/user-greeting
+./spec push
 ```
-`.githooks/pre-push` validates strict lockfile sync, commit trailers, spec-change coupling, and OpenSpec CLI strict rules before bytes leave your machine. GitHub Actions re-runs the exact same checks plus optional LLM semantic drift auditing.
+Runs `./spec check` and then `git push -u origin <current-branch>`. `.githooks/pre-push` validates strict lockfile sync, commit trailers, spec-change coupling, and OpenSpec CLI strict rules before bytes leave your machine. GitHub Actions re-runs the exact same checks plus optional LLM semantic drift auditing.
 
 ---
 
 ## 2. Direct Canonical Spec Edits (Small Changes)
 
 For tiny behavior refinements you can edit `openspec/specs/<capability>/spec.md` directly:
-- Local `pre-commit` allows spec-only commits with a **WARNING** reminding you to regenerate before pushing.
-- `pre-push` and CI fail until a coding agent regenerates code/tests, updates `openspec/spec-lock.json`, and commits with `Generated-By: <agent>`.
+- Validate and commit the spec edit:
+  ```bash
+  ./spec propose --canonical -m "Clarify greeting edge case"
+  ```
+  Local `pre-commit` allows spec-only commits with a **WARNING** reminding you to regenerate before pushing.
+- Have a coding agent regenerate `src/` and `tests/`, then finalize:
+  ```bash
+  ./spec finish --agent claude-code
+  ```
+- `pre-push` and CI fail until the regenerated code/tests and `openspec/spec-lock.json` are committed with `Generated-By: <agent>`.
 
 ---
 
 ## 3. Bugfix Regeneration (Code-Only Fix)
 
-- **Preferred**: Add the missing edge case as a new `#### Scenario:` in the canonical spec, then regenerate code, re-lock, and commit.
+- **Preferred**: Add the missing edge case as a new `#### Scenario:` in the canonical spec, then regenerate code and run `./spec finish --agent claude-code`.
 - **Exception** (when the spec was already unambiguous and the agent simply produced buggy code):
-  Commit with BOTH trailers:
+  ```bash
+  ./spec finish --agent claude-code \
+    --reason "Implementation did not strip whitespace as required by [REQ-001]."
+  ```
+  This automatically records BOTH trailers:
   ```text
-  Fix greeting trimming bug
-
   Generated-By: claude-code
   Spec-Regenerate-Reason: Implementation did not strip whitespace as required by [REQ-001].
   ```
@@ -136,14 +140,13 @@ Periodically verify your specs are truly the source of truth:
 
 1. Remove all generated files (keeping `.gitkeep`):
    ```bash
-   find src tests -type f ! -name '.gitkeep' -delete
+   ./spec rebuild
    ```
+   *(Pass `--yes` to skip the confirmation prompt, or `--dry-run` to preview.)*
 2. Ask a fresh agent session (with no prior chat context) to read `AGENTS.md`, `openspec/config.yaml`, and `openspec/specs/`, then regenerate all declared `@generate` and `@test` targets.
-3. Run:
+3. Verify without committing:
    ```bash
-   SPEC_AGENT=rebuild-check python3 scripts/spec_guard.py lock --agent rebuild-check
-   python3 scripts/spec_guard.py verify --strict
-   ./scripts/run-tests.sh
+   ./spec finish --agent rebuild-check --no-commit
    ```
 4. If the agent gets behavior wrong or has to guess, refine the specification until the Rebuild Test passes cleanly.
 

@@ -88,6 +88,12 @@ Every `[REQ-XXX]` declared in a canonical spec MUST appear (as `[REQ-XXX]` or `R
 
 ## 5. Mandatory Agent Execution Workflow
 
+> **Shortcut:** After generating code/tests (steps 1–2) and updating canonical specs, you can run steps 3–6 in one command via:
+> ```bash
+> ./spec finish --agent "$SPEC_AGENT"
+> ```
+> (Pass `--reason "<explanation>"` for pure bugfix regenerations, or `--no-commit` to stop before committing.)
+
 When asked to implement or apply a change:
 
 1. **Identify yourself**: export a valid agent name (matching `^[a-zA-Z0-9][a-zA-Z0-9._-]{1,63}$`):

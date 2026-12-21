@@ -26,8 +26,9 @@ A language-agnostic GitHub repository template combining **OpenSpec** with a **T
 1. Click **Use this template** on GitHub to create your new repository, then clone it.
 2. Run the one-line setup script to enable local git hooks:
    ```bash
-   ./scripts/setup.sh
+   ./spec init
    ```
+   *(Runs `./scripts/setup.sh` under the hood.)*
 3. *(Optional)* Install the OpenSpec CLI locally for interactive proposal/archive commands and local strict CLI validation:
    ```bash
    npm install -g @fission-ai/openspec@latest
@@ -39,8 +40,7 @@ A language-agnostic GitHub repository template combining **OpenSpec** with a **T
    (Examples: `"npm test"`, `"vitest run"`, `"go test ./..."`, `"cargo test"`.)
 5. Verify everything passes out of the box:
    ```bash
-   python3 scripts/spec_guard.py verify --strict
-   ./scripts/run-tests.sh
+   ./spec check
    ```
 
 ---
@@ -48,6 +48,7 @@ A language-agnostic GitHub repository template combining **OpenSpec** with a **T
 ## Repository Layout
 
 ```text
+├── spec                                       # Simplified workflow CLI orchestrating git, openspec, spec_guard, and tests
 ├── AGENTS.md                                  # Universal Spec-as-Source constitution for AI agents
 ├── openspec/
 │   ├── config.yaml                            # OpenSpec project config (uses `spec-as-source` schema)
@@ -77,9 +78,10 @@ A language-agnostic GitHub repository template combining **OpenSpec** with a **T
 ├── scripts/
 │   ├── setup.sh                               # Configures git hooks and verifies prerequisites
 │   ├── run-tests.sh                           # Runs guard tests + configured project test command
+│   ├── spec_cli.py                            # Implementation behind the ./spec workflow CLI
 │   ├── spec_guard.py                          # Zero-dependency Spec-as-Source validator/locker/verifier
 │   ├── semantic_audit.py                      # Optional zero-dependency LLM semantic drift auditor
-│   └── tests/test_spec_guard.py               # Automated unit & git-hook integration test suite
+│   └── tests/                                 # Automated unit & git-hook/CLI integration test suite
 └── docs/WORKFLOW.md                           # Step-by-step developer and agent workflow guide
 ```
 
@@ -87,10 +89,18 @@ A language-agnostic GitHub repository template combining **OpenSpec** with a **T
 
 ## Daily Workflow at a Glance
 
-- **Developers** create or edit specs under `openspec/changes/` or `openspec/specs/`. Spec-only local commits succeed immediately (with a helpful reminder if a canonical spec is waiting for regeneration).
-- **Coding agents** read `AGENTS.md` and `openspec/config.yaml`, export `SPEC_AGENT=<agent-name>`, generate `src/` and `tests/` with `GENERATED FROM SPEC:` headers and `[REQ-XXX]` test references, archive the change into `openspec/specs/`, lock with `python3 scripts/spec_guard.py lock --agent "$SPEC_AGENT"`, verify with `python3 scripts/spec_guard.py verify --strict`, and commit.
+Use the simplified **`./spec`** CLI to orchestrate `git`, `openspec`, `scripts/spec_guard.py`, and `./scripts/run-tests.sh` in four commands:
 
-See [`docs/WORKFLOW.md`](docs/WORKFLOW.md) for the complete walkthrough, bugfix regeneration rules, Rebuild Test guide, and troubleshooting.
+```bash
+./spec new user-greeting                       # Human: branch + scaffold change
+./spec propose                                 # Human: validate + commit spec proposal
+./spec finish --agent claude-code              # Agent: archive + lock + verify + test + commit
+./spec push                                    # Anyone: check + push branch with upstream
+```
+
+Add `--dry-run` to preview the exact underlying commands without modifying anything, or run `./spec status` to see the next recommended step.
+
+See [`docs/WORKFLOW.md`](docs/WORKFLOW.md) for the complete walkthrough, low-level command mappings, bugfix regeneration rules, Rebuild Test guide, and troubleshooting.
 
 ---
 
@@ -124,6 +134,17 @@ By default, `.github/workflows/spec-semantic-audit.yml` **skips cleanly** when n
 ## Common Commands
 
 ```bash
+# Simplified workflow CLI (recommended)
+./spec init                                    # Enable local git hooks
+./spec status                                  # Show sync status and next recommended step
+./spec new <change-id>                         # Create branch and scaffold a new change
+./spec propose [change-id]                     # Validate and commit spec proposal (--canonical for main specs)
+./spec finish [change-id] --agent claude-code  # Archive, lock, verify, test, and commit with provenance
+./spec check                                   # Run strict validation, drift checks, and tests (--quick to skip tests)
+./spec push                                    # Check and push current branch with upstream tracking
+./spec rebuild                                 # Clear generated files in src/ and tests/ for the Rebuild Test
+
+# Low-level commands (called under the hood by ./spec)
 ./scripts/setup.sh                                      # Enable local git hooks
 python3 scripts/spec_guard.py status                    # Show sync & hooks status
 python3 scripts/spec_guard.py validate --strict         # Validate config, schema, specs, deltas

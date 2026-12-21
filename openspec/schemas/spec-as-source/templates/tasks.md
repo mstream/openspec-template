@@ -9,6 +9,8 @@
 - [ ] 1.2 Generate/update `tests/<module_test>` with the required `GENERATED FROM SPEC:` header and explicit `[REQ-001]` traceability references.
 
 ## 2. Spec Sync, Archive & Lock
+> Tip: Once code/tests and canonical specs are ready, `./spec finish --agent "$SPEC_AGENT"` runs archiving, locking, verification, tests, and committing (with provenance) in a single command.
+
 - [ ] 2.1 Merge delta specs into `openspec/specs/<capability>/spec.md` (with `## Purpose`, `### Targets`, and `## Requirements`).
 - [ ] 2.2 Archive this change folder via `openspec archive <change-id>` (or move to `openspec/changes/archive/`).
 - [ ] 2.3 Run `python3 scripts/spec_guard.py lock --agent "$SPEC_AGENT"` to update `openspec/spec-lock.json`.

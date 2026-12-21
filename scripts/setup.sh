@@ -12,7 +12,7 @@ fi
 PY_VER="$(python3 -c 'import sys; print(f"{sys.version_info[0]}.{sys.version_info[1]}")')"
 echo "Using Python $PY_VER"
 
-chmod +x .githooks/* scripts/*.sh scripts/*.py 2>/dev/null || true
+chmod +x spec .githooks/* scripts/*.sh scripts/*.py 2>/dev/null || true
 git config core.hooksPath .githooks
 echo "Configured git core.hooksPath=.githooks"
 

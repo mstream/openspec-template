@@ -6,6 +6,7 @@
 /openspec/spec-policy.json      @mstream
 /openspec/schemas/**            @mstream
 /AGENTS.md                      @mstream
+/spec                           @mstream
 /scripts/                       @mstream
 /.githooks/                     @mstream
 /.github/workflows/             @mstream
