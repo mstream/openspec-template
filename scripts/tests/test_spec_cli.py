@@ -1,0 +1,422 @@
+#!/usr/bin/env python3
+"""Unit and integration tests for the simplified ./spec workflow CLI."""
+
+from __future__ import annotations
+
+import json
+import os
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+sys.path.insert(0, str(REPO_ROOT / "scripts"))
+
+import spec_guard  # noqa: E402
+
+VALID_SPEC = """# Capability: greeting
+
+## Purpose
+Generates personalized greeting messages for users across CLI and API callers.
+
+### Targets
+- `@generate` `src/greeting.py`
+- `@test` `tests/test_greeting.py`
+
+## Requirements
+
+### Requirement: [REQ-001] Format Personalized Greeting
+The system SHALL return "Hello, <name>!" after trimming surrounding whitespace.
+
+#### Scenario: Standard name
+- **WHEN** `greet(" Ada ")` is called
+- **THEN** it returns `"Hello, Ada!"`
+"""
+
+VALID_CODE = """# GENERATED FROM SPEC: openspec/specs/greeting/spec.md — DO NOT EDIT MANUALLY
+def greet(name: str) -> str:
+    return f"Hello, {name.strip()}!"
+"""
+
+VALID_CODE_V2 = """# GENERATED FROM SPEC: openspec/specs/greeting/spec.md — DO NOT EDIT MANUALLY
+def greet(name: str) -> str:
+    cleaned = name.strip()
+    return f"Hello, {cleaned}!"
+"""
+
+VALID_TEST = """# GENERATED FROM SPEC: openspec/specs/greeting/spec.md — DO NOT EDIT MANUALLY
+from src.greeting import greet
+
+
+def test_req_001_greeting():
+    \"\"\"Verifies [REQ-001].\"\"\"
+    assert greet(" Ada ") == "Hello, Ada!"
+"""
+
+VALID_DELTA = """<!-- @generate src/greeting.py -->
+<!-- @test tests/test_greeting.py -->
+
+## ADDED Requirements
+
+### Requirement: [REQ-001] Format Personalized Greeting
+The system SHALL return "Hello, <name>!" after trimming surrounding whitespace.
+
+#### Scenario: Standard name
+- **WHEN** `greet(" Ada ")` is called
+- **THEN** it returns `"Hello, Ada!"`
+"""
+
+INVALID_DELTA = """## Random Heading
+
+### Requirement: Missing ID
+Does something nice.
+"""
+
+STUB_RUN_TESTS = """#!/usr/bin/env sh
+set -eu
+echo "stub tests ok"
+"""
+
+
+def _copy_cli_infra(dst: Path) -> None:
+    """Copy minimal infra needed to test ./spec without recursion or iOS tooling."""
+    for rel in (
+        "spec",
+        "openspec/config.yaml",
+        "openspec/spec-policy.json",
+        "openspec/spec-lock.json",
+        "openspec/schemas",
+        ".githooks",
+        "scripts/spec_cli.py",
+        "scripts/spec_guard.py",
+        "scripts/setup.sh",
+        "src/.gitkeep",
+        "tests/.gitkeep",
+        "openspec/specs/.gitkeep",
+        "openspec/changes/.gitkeep",
+        "openspec/changes/archive/.gitkeep",
+    ):
+        src = REPO_ROOT / rel
+        target = dst / rel
+        if src.is_dir():
+            shutil.copytree(src, target)
+        else:
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src, target)
+
+    # Disable project test_command and install a fast stub run-tests.sh.
+    policy_path = dst / "openspec/spec-policy.json"
+    policy_data = json.loads(policy_path.read_text(encoding="utf-8"))
+    policy_data["test_command"] = ""
+    policy_path.write_text(json.dumps(policy_data, indent=2) + "\n", encoding="utf-8")
+
+    stub_tests = dst / "scripts/run-tests.sh"
+    stub_tests.write_text(STUB_RUN_TESTS, encoding="utf-8")
+
+    for path in (dst / "spec", dst / "scripts/spec_cli.py", dst / "scripts/spec_guard.py", dst / "scripts/setup.sh", stub_tests):
+        path.chmod(0o755)
+    for hook in (dst / ".githooks").iterdir():
+        hook.chmod(0o755)
+
+
+def _run(
+    cwd: Path,
+    cmd: list[str],
+    env: dict[str, str] | None = None,
+    hide_openspec: bool = False,
+) -> subprocess.CompletedProcess[str]:
+    merged_env = os.environ.copy()
+    merged_env.pop("SPEC_AGENT", None)
+    # Isolate temp repos from the user's global git config (e.g., global core.hooksPath).
+    merged_env["GIT_CONFIG_NOSYSTEM"] = "1"
+    merged_env["GIT_CONFIG_GLOBAL"] = os.devnull
+    if hide_openspec:
+        merged_env["PATH"] = _path_without_openspec(merged_env.get("PATH", ""))
+    if env:
+        merged_env.update(env)
+    return subprocess.run(
+        cmd,
+        cwd=str(cwd),
+        text=True,
+        capture_output=True,
+        env=merged_env,
+        check=False,
+    )
+
+
+def _path_without_openspec(path_env: str) -> str:
+    kept: list[str] = []
+    for part in path_env.split(os.pathsep):
+        if not part:
+            continue
+        candidate = Path(part) / "openspec"
+        if candidate.exists():
+            continue
+        kept.append(part)
+    return os.pathsep.join(kept)
+
+
+def _init_git_repo(repo: Path, configure_hooks: bool = True) -> None:
+    _copy_cli_infra(repo)
+    assert _run(repo, ["git", "init", "-b", "main"]).returncode == 0
+    assert _run(repo, ["git", "config", "user.name", "Test User"]).returncode == 0
+    assert _run(repo, ["git", "config", "user.email", "test@example.com"]).returncode == 0
+    if configure_hooks:
+        assert _run(repo, ["git", "config", "core.hooksPath", ".githooks"]).returncode == 0
+    assert _run(repo, ["git", "add", "."]).returncode == 0
+    res = _run(repo, ["git", "commit", "-m", "Initial template"])
+    assert res.returncode == 0, res.stderr
+
+
+def _write(repo: Path, rel: str, content: str) -> None:
+    path = repo / rel
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(content, encoding="utf-8")
+
+
+class TestRealRepoCli(unittest.TestCase):
+    def test_help_and_status_on_real_repo(self) -> None:
+        help_res = _run(REPO_ROOT, ["./spec", "--help"])
+        self.assertEqual(help_res.returncode, 0, help_res.stderr)
+        for cmd in ("init", "status", "new", "propose", "finish", "check", "push", "rebuild"):
+            self.assertIn(cmd, help_res.stdout)
+
+        status_res = _run(REPO_ROOT, ["./spec", "status"])
+        self.assertEqual(status_res.returncode, 0, status_res.stderr)
+        self.assertIn("Spec-as-Source Status", status_res.stdout)
+        self.assertIn("Next step:", status_res.stdout)
+
+
+class TestSpecCliWorkflows(unittest.TestCase):
+    def test_init_configures_hooks(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo, configure_hooks=False)
+
+            status_before = _run(repo, ["./spec", "status"])
+            self.assertEqual(status_before.returncode, 0, status_before.stderr)
+            self.assertIn("Next step: ./spec init", status_before.stdout)
+
+            init_res = _run(repo, ["./spec", "init"])
+            self.assertEqual(init_res.returncode, 0, init_res.stderr)
+
+            hooks_cfg = _run(repo, ["git", "config", "--get", "core.hooksPath"])
+            self.assertEqual(hooks_cfg.stdout.strip(), ".githooks")
+
+    def test_new_fallback_creates_branch_and_scaffolds_change(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+
+            # Dry-run makes no branch or folder.
+            dry_res = _run(repo, ["./spec", "--dry-run", "new", "greeting"], hide_openspec=True)
+            self.assertEqual(dry_res.returncode, 0, dry_res.stderr)
+            self.assertIn("[dry-run]", dry_res.stdout)
+            self.assertFalse((repo / "openspec/changes/greeting").exists())
+
+            # Real fallback creates feat/greeting branch and copies templates.
+            res = _run(repo, ["./spec", "new", "greeting"], hide_openspec=True)
+            self.assertEqual(res.returncode, 0, res.stderr)
+            branch = _run(repo, ["git", "rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
+            self.assertEqual(branch, "feat/greeting")
+            self.assertTrue((repo / "openspec/changes/greeting/proposal.md").is_file())
+            self.assertTrue((repo / "openspec/changes/greeting/design.md").is_file())
+            self.assertTrue((repo / "openspec/changes/greeting/tasks.md").is_file())
+            self.assertTrue((repo / "openspec/changes/greeting/specs").is_dir())
+
+            # Status recommends proposing the uncommitted change.
+            status_res = _run(repo, ["./spec", "status"], hide_openspec=True)
+            self.assertIn("./spec propose greeting", status_res.stdout)
+
+            # --no-branch keeps current branch.
+            res2 = _run(repo, ["./spec", "new", "farewell", "--no-branch"], hide_openspec=True)
+            self.assertEqual(res2.returncode, 0, res2.stderr)
+            branch_after = _run(repo, ["git", "rev-parse", "--abbrev-ref", "HEAD"]).stdout.strip()
+            self.assertEqual(branch_after, "feat/greeting")
+            self.assertTrue((repo / "openspec/changes/farewell/proposal.md").is_file())
+
+    def test_propose_validates_and_commits_and_rejects_invalid_delta(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            self.assertEqual(_run(repo, ["./spec", "new", "greeting"], hide_openspec=True).returncode, 0)
+
+            _write(repo, "openspec/changes/greeting/specs/greeting/spec.md", INVALID_DELTA)
+            bad = _run(repo, ["./spec", "propose"], hide_openspec=True)
+            self.assertNotEqual(bad.returncode, 0)
+
+            _write(repo, "openspec/changes/greeting/specs/greeting/spec.md", VALID_DELTA)
+            ok = _run(repo, ["./spec", "propose"], hide_openspec=True)
+            self.assertEqual(ok.returncode, 0, ok.stderr)
+            msg = _run(repo, ["git", "log", "-1", "--format=%s"]).stdout.strip()
+            self.assertEqual(msg, "Propose greeting specification")
+
+            status_res = _run(repo, ["./spec", "status"], hide_openspec=True)
+            self.assertIn("./spec finish greeting --agent <agent-name>", status_res.stdout)
+
+            # Canonical spec commit flow.
+            _write(repo, "openspec/specs/greeting/spec.md", VALID_SPEC)
+            canon = _run(
+                repo,
+                ["./spec", "propose", "--canonical", "-m", "Add canonical greeting spec"],
+                hide_openspec=True,
+            )
+            self.assertEqual(canon.returncode, 0, canon.stderr)
+            msg2 = _run(repo, ["git", "log", "-1", "--format=%s"]).stdout.strip()
+            self.assertEqual(msg2, "Add canonical greeting spec")
+
+    def test_finish_end_to_end_archives_locks_verifies_and_commits(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+            base_sha = _run(repo, ["git", "rev-parse", "HEAD"]).stdout.strip()
+
+            self.assertEqual(_run(repo, ["./spec", "new", "greeting"], hide_openspec=True).returncode, 0)
+            _write(repo, "openspec/changes/greeting/specs/greeting/spec.md", VALID_DELTA)
+            self.assertEqual(_run(repo, ["./spec", "propose"], hide_openspec=True).returncode, 0)
+
+            # Agent generates canonical spec, code, and test.
+            _write(repo, "openspec/specs/greeting/spec.md", VALID_SPEC)
+            _write(repo, "src/greeting.py", VALID_CODE)
+            _write(repo, "tests/test_greeting.py", VALID_TEST)
+
+            # Status recognizes active change + dirty managed files.
+            status_dirty = _run(repo, ["./spec", "status"], hide_openspec=True)
+            self.assertIn("Next step: ./spec finish greeting --agent <agent-name>", status_dirty.stdout)
+
+            head_before = _run(repo, ["git", "rev-parse", "HEAD"]).stdout.strip()
+
+            # --dry-run does not archive or commit.
+            dry = _run(repo, ["./spec", "finish", "--agent", "claude-code", "--dry-run"], hide_openspec=True)
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            self.assertTrue((repo / "openspec/changes/greeting").is_dir())
+            self.assertEqual(_run(repo, ["git", "rev-parse", "HEAD"]).stdout.strip(), head_before)
+
+            # --no-commit archives, locks, verifies, and leaves commit history unchanged.
+            no_commit = _run(
+                repo,
+                ["./spec", "finish", "--agent", "claude-code", "--no-commit"],
+                hide_openspec=True,
+            )
+            self.assertEqual(no_commit.returncode, 0, no_commit.stderr)
+            self.assertFalse((repo / "openspec/changes/greeting").exists())
+            self.assertTrue((repo / "openspec/changes/archive/greeting").is_dir())
+            self.assertEqual(_run(repo, ["git", "rev-parse", "HEAD"]).stdout.strip(), head_before)
+
+            # Re-run finish with commit to test full commit + provenance trailers.
+            fin = _run(
+                repo,
+                ["./spec", "finish", "--agent", "claude-code", "-m", "Implement greeting"],
+                hide_openspec=True,
+            )
+            self.assertEqual(fin.returncode, 0, fin.stderr)
+            commit_msg = _run(repo, ["git", "log", "-1", "--format=%B"]).stdout
+            self.assertIn("Generated-By: claude-code", commit_msg)
+
+            verify_res = _run(
+                repo,
+                [
+                    "python3",
+                    "scripts/spec_guard.py",
+                    "verify",
+                    "--strict",
+                    "--base-ref",
+                    base_sha,
+                    "--head-ref",
+                    "HEAD",
+                ],
+                hide_openspec=True,
+            )
+            self.assertEqual(verify_res.returncode, 0, verify_res.stderr)
+
+            # Pure bugfix regeneration via --reason.
+            mid_sha = _run(repo, ["git", "rev-parse", "HEAD"]).stdout.strip()
+            _write(repo, "src/greeting.py", VALID_CODE_V2)
+            regen = _run(
+                repo,
+                [
+                    "./spec",
+                    "finish",
+                    "--agent",
+                    "codex",
+                    "--reason",
+                    "Refactor trimming per [REQ-001].",
+                ],
+                hide_openspec=True,
+            )
+            self.assertEqual(regen.returncode, 0, regen.stderr)
+            regen_msg = _run(repo, ["git", "log", "-1", "--format=%B"]).stdout
+            self.assertIn("Generated-By: codex", regen_msg)
+            self.assertIn("Spec-Regenerate-Reason: Refactor trimming per [REQ-001].", regen_msg)
+
+            verify_regen = _run(
+                repo,
+                [
+                    "python3",
+                    "scripts/spec_guard.py",
+                    "verify",
+                    "--strict",
+                    "--base-ref",
+                    mid_sha,
+                    "--head-ref",
+                    "HEAD",
+                ],
+                hide_openspec=True,
+            )
+            self.assertEqual(verify_regen.returncode, 0, verify_regen.stderr)
+
+    def test_check_push_and_rebuild(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            remote = base / "remote.git"
+            repo = base / "work"
+            assert subprocess.run(["git", "init", "--bare", str(remote)], check=False, capture_output=True).returncode == 0
+            _init_git_repo(repo)
+            assert _run(repo, ["git", "remote", "add", "origin", str(remote)]).returncode == 0
+
+            # Push initial main branch so origin/main exists.
+            push_main = _run(repo, ["./spec", "push"], hide_openspec=True)
+            self.assertEqual(push_main.returncode, 0, push_main.stderr)
+
+            # Create feature and commit via ./spec.
+            self.assertEqual(_run(repo, ["./spec", "new", "greeting"], hide_openspec=True).returncode, 0)
+            _write(repo, "openspec/changes/greeting/specs/greeting/spec.md", VALID_DELTA)
+            self.assertEqual(_run(repo, ["./spec", "propose"], hide_openspec=True).returncode, 0)
+            _write(repo, "openspec/specs/greeting/spec.md", VALID_SPEC)
+            _write(repo, "src/greeting.py", VALID_CODE)
+            _write(repo, "tests/test_greeting.py", VALID_TEST)
+            self.assertEqual(_run(repo, ["./spec", "finish", "--agent", "claude-code"], hide_openspec=True).returncode, 0)
+
+            status_unpushed = _run(repo, ["./spec", "status"], hide_openspec=True)
+            self.assertIn("Next step: ./spec push", status_unpushed.stdout)
+
+            chk_quick = _run(repo, ["./spec", "check", "--quick"], hide_openspec=True)
+            self.assertEqual(chk_quick.returncode, 0, chk_quick.stderr)
+            self.assertNotIn("stub tests ok", chk_quick.stdout)
+
+            chk_full = _run(repo, ["./spec", "check"], hide_openspec=True)
+            self.assertEqual(chk_full.returncode, 0, chk_full.stderr)
+            self.assertIn("stub tests ok", chk_full.stdout)
+
+            push_feat = _run(repo, ["./spec", "push"], hide_openspec=True)
+            self.assertEqual(push_feat.returncode, 0, push_feat.stderr)
+
+            status_clean = _run(repo, ["./spec", "status"], hide_openspec=True)
+            self.assertIn("Everything is in sync", status_clean.stdout)
+
+            # Rebuild removes generated files but preserves .gitkeep.
+            _write(repo, "src/nested/extra.py", VALID_CODE)
+            reb = _run(repo, ["./spec", "rebuild", "--yes"], hide_openspec=True)
+            self.assertEqual(reb.returncode, 0, reb.stderr)
+            self.assertFalse((repo / "src/greeting.py").exists())
+            self.assertFalse((repo / "src/nested").exists())
+            self.assertFalse((repo / "tests/test_greeting.py").exists())
+            self.assertTrue((repo / "src/.gitkeep").is_file())
+            self.assertTrue((repo / "tests/.gitkeep").is_file())
+
+
+if __name__ == "__main__":
+    unittest.main()
