@@ -15,6 +15,7 @@ from pathlib import Path
 REPO_ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO_ROOT / "scripts"))
 
+import spec_cli  # noqa: E402
 import spec_guard  # noqa: E402
 
 VALID_SPEC = """# Capability: greeting
@@ -189,6 +190,16 @@ class TestRealRepoCli(unittest.TestCase):
         self.assertIn("Spec-as-Source Status", status_res.stdout)
         self.assertIn("Next step:", status_res.stdout)
 
+    def test_committed_antigravity_skills_match_cli_templates(self) -> None:
+        for skill_name, expected_content in spec_cli.AGENT_SKILLS.items():
+            skill_file = REPO_ROOT / ".agents" / "skills" / skill_name / "SKILL.md"
+            self.assertTrue(skill_file.is_file(), f"Missing committed skill: {skill_file}")
+            actual = skill_file.read_text(encoding="utf-8")
+            self.assertTrue(actual.startswith("---\n"), f"{skill_file} must start with YAML frontmatter")
+            self.assertIn(f"name: {skill_name}\n", actual)
+            self.assertIn("description:", actual)
+            self.assertEqual(actual, expected_content.strip() + "\n")
+
 
 class TestSpecCliWorkflows(unittest.TestCase):
     def test_init_configures_hooks(self) -> None:
@@ -205,6 +216,54 @@ class TestSpecCliWorkflows(unittest.TestCase):
 
             hooks_cfg = _run(repo, ["git", "config", "--get", "core.hooksPath"])
             self.assertEqual(hooks_cfg.stdout.strip(), ".githooks")
+
+    def test_init_scaffolds_antigravity_skills(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo, configure_hooks=False)
+
+            # Dry-run prints actions and does not create .agents/skills/.
+            dry_res = _run(repo, ["./spec", "--dry-run", "init"])
+            self.assertEqual(dry_res.returncode, 0, dry_res.stderr)
+            self.assertIn("[dry-run]", dry_res.stdout)
+            self.assertFalse((repo / ".agents" / "skills").exists())
+
+            # --no-agent-skills configures hooks without creating skills.
+            no_skills_res = _run(repo, ["./spec", "init", "--no-agent-skills"])
+            self.assertEqual(no_skills_res.returncode, 0, no_skills_res.stderr)
+            hooks_cfg = _run(repo, ["git", "config", "--get", "core.hooksPath"])
+            self.assertEqual(hooks_cfg.stdout.strip(), ".githooks")
+            self.assertFalse((repo / ".agents" / "skills").exists())
+
+            # Standard init creates all expected SKILL.md files with valid frontmatter.
+            init_res = _run(repo, ["./spec", "init"])
+            self.assertEqual(init_res.returncode, 0, init_res.stderr)
+            for skill_name, expected_content in spec_cli.AGENT_SKILLS.items():
+                skill_file = repo / ".agents" / "skills" / skill_name / "SKILL.md"
+                self.assertTrue(skill_file.is_file(), f"Missing generated skill: {skill_file}")
+                content = skill_file.read_text(encoding="utf-8")
+                self.assertTrue(content.startswith("---\n"))
+                self.assertIn(f"name: {skill_name}\n", content)
+                self.assertIn("description:", content)
+                self.assertEqual(content, expected_content.strip() + "\n")
+
+            # Re-running init is non-destructive and preserves customized files.
+            target = repo / ".agents" / "skills" / "spec-draft" / "SKILL.md"
+            custom = "---\nname: spec-draft\ndescription: custom\n---\n\nCustom content.\n"
+            target.write_text(custom, encoding="utf-8")
+
+            rerun_res = _run(repo, ["./spec", "init"])
+            self.assertEqual(rerun_res.returncode, 0, rerun_res.stderr)
+            self.assertEqual(target.read_text(encoding="utf-8"), custom)
+            self.assertIn("Kept existing:", rerun_res.stdout)
+
+            # --force restores the default template content.
+            force_res = _run(repo, ["./spec", "init", "--force"])
+            self.assertEqual(force_res.returncode, 0, force_res.stderr)
+            self.assertEqual(
+                target.read_text(encoding="utf-8"),
+                spec_cli.AGENT_SKILLS["spec-draft"].strip() + "\n",
+            )
 
     def test_new_fallback_creates_branch_and_scaffolds_change(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

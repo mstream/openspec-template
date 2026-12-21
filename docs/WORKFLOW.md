@@ -6,7 +6,7 @@ The repository includes a **`./spec`** workflow CLI that orchestrates `git`, `op
 
 | Command | Who | Orchestrates |
 | --- | --- | --- |
-| `./spec init` | Human | `./scripts/setup.sh` |
+| `./spec init` | Human | `./scripts/setup.sh` + scaffold Antigravity workspace skills under `.agents/skills/` |
 | `./spec status` | Anyone | Git branch/dirty/upstream state + `spec_guard.py` status + next-step hint |
 | `./spec new <change-id>` | Human | `git checkout -b feat/<change-id>` + `openspec new change <change-id>` (or template scaffold) |
 | `./spec propose [change-id]` | Human | `spec_guard.py validate --strict` + `openspec validate --all --strict` + `git add` + `git commit` |
@@ -101,7 +101,22 @@ Runs `./spec check` and then `git push -u origin <current-branch>`. `.githooks/p
 
 ---
 
-## 2. Direct Canonical Spec Edits (Small Changes)
+## 2. Antigravity Slash Commands
+
+`./spec init` scaffolds four repo-level Antigravity workspace skills under `.agents/skills/<name>/SKILL.md` (committed to git so fresh clones have them immediately) without modifying `openspec/config.yaml` or the `spec-as-source` schema:
+
+| Slash Command | Purpose |
+| --- | --- |
+| `/spec-draft <change-id> [description]` | Runs `./spec new` if needed, asks clarifying questions, drafts `proposal.md`, delta specs, `design.md`, and `tasks.md`, and validates strictly without touching `src/` or `tests/`. |
+| `/spec-review [change-id or capability]` | Audits an active change or canonical spec for strict format compliance, unique `[REQ-XXX]` IDs, ambiguity, edge cases, and Rebuild Test readiness. |
+| `/spec-implement [change-id]` | Syncs canonical specs, generates code/tests with `GENERATED FROM SPEC:` headers and `[REQ-XXX]` traceability, and runs `./spec finish --agent antigravity`. |
+| `/spec-refine <capability> [change]` | Updates a small, focused canonical spec directly under `openspec/specs/`, validates strictly, and points you to `./spec propose --canonical` + `/spec-implement`. |
+
+Use `./spec init --force` to overwrite existing skill files with the latest defaults, or `./spec init --no-agent-skills` to skip scaffolding them.
+
+---
+
+## 3. Direct Canonical Spec Edits (Small Changes)
 
 For tiny behavior refinements you can edit `openspec/specs/<capability>/spec.md` directly:
 - Validate and commit the spec edit:
@@ -117,7 +132,7 @@ For tiny behavior refinements you can edit `openspec/specs/<capability>/spec.md`
 
 ---
 
-## 3. Bugfix Regeneration (Code-Only Fix)
+## 4. Bugfix Regeneration (Code-Only Fix)
 
 - **Preferred**: Add the missing edge case as a new `#### Scenario:` in the canonical spec, then regenerate code and run `./spec finish --agent claude-code`.
 - **Exception** (when the spec was already unambiguous and the agent simply produced buggy code):
@@ -134,7 +149,7 @@ For tiny behavior refinements you can edit `openspec/specs/<capability>/spec.md`
 
 ---
 
-## 4. Running the Rebuild Test
+## 5. Running the Rebuild Test
 
 Periodically verify your specs are truly the source of truth:
 
@@ -152,7 +167,7 @@ Periodically verify your specs are truly the source of truth:
 
 ---
 
-## 5. Multi-Language Test Configuration
+## 6. Multi-Language Test Configuration
 
 `scripts/run-tests.sh` always runs the template's guard test suite (`scripts/tests/`). To wire in your project's tests, set `test_command` in `openspec/spec-policy.json`:
 
@@ -168,7 +183,7 @@ You can also override it per invocation with `SPEC_TEST_CMD="..." ./scripts/run-
 
 ---
 
-## 6. Troubleshooting
+## 7. Troubleshooting
 
 | Error | Cause & Fix |
 | --- | --- |
