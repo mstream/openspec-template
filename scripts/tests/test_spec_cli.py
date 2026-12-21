@@ -89,7 +89,6 @@ def _copy_cli_infra(dst: Path) -> None:
         "spec",
         "openspec/config.yaml",
         "openspec/spec-policy.json",
-        "openspec/spec-lock.json",
         "openspec/schemas",
         ".githooks",
         "scripts/spec_cli.py",
@@ -108,6 +107,12 @@ def _copy_cli_infra(dst: Path) -> None:
         else:
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copy2(src, target)
+
+    # Start temp repos with an empty lockfile regardless of real repo specs.
+    (dst / "openspec/spec-lock.json").write_text(
+        json.dumps({"schema_version": 1, "specs": {}}, indent=2) + "\n",
+        encoding="utf-8",
+    )
 
     # Disable project test_command and install a fast stub run-tests.sh.
     policy_path = dst / "openspec/spec-policy.json"
