@@ -22,6 +22,226 @@ import spec_guard  # noqa: E402
 CHANGE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 DEFAULT_BRANCHES = frozenset({"main", "master"})
 
+AGENT_SKILLS: dict[str, str] = {
+    "spec-draft": """---
+name: spec-draft
+description: >-
+  Drafts OpenSpec change artifacts (proposal.md, delta specs, design.md, and tasks.md)
+  under openspec/changes/<change-id>/ without modifying src/ or tests/. Use when the user
+  wants to design or draft a new feature specification in this Spec-as-Source repository.
+argument-hint: "<change-id> [feature description]"
+---
+
+# Draft OpenSpec Change Artifacts
+
+Use this workflow to co-author a complete, Rebuild-Test-ready change proposal with the user **without touching implementation code or tests**.
+
+## Guardrails
+- Do NOT create or edit anything under `src/`, `tests/`, `openspec/specs/`, or `openspec/spec-lock.json`.
+- Do NOT bypass git hooks (`--no-verify`) or run `./spec finish`.
+- Keep all drafted specs aligned with the target platform, language, architecture, and testing conventions defined in `openspec/config.yaml`.
+
+## Steps
+
+1. **Load project context first**:
+   - Read `AGENTS.md`, `openspec/config.yaml`, and `openspec/schemas/spec-as-source/schema.yaml`.
+   - Inspect existing canonical specs under `openspec/specs/` (if any) to avoid duplicate `[REQ-XXX]` IDs and colliding `@generate` / `@test` target paths.
+   - Check active changes under `openspec/changes/` so you do not duplicate an in-flight proposal.
+
+2. **Resolve and scaffold `<change-id>`**:
+   - If the user did not supply a `<change-id>`, propose a short kebab-case ID (e.g., `user-greeting`) and confirm before creating a branch.
+   - If `openspec/changes/<change-id>/` does not exist yet, run:
+     ```bash
+     ./spec new <change-id>
+     ```
+     (Pass `--no-branch` if the user wants to stay on the current branch.)
+
+3. **Clarify before drafting**:
+   - Ask concise, focused clarifying questions about ambiguous user-facing behavior, edge cases, error handling, persistence/state, and out-of-scope boundaries before writing the spec files.
+
+4. **Draft all 4 artifacts in order** under `openspec/changes/<change-id>/`:
+   - `proposal.md` — Summary, motivation, in/out of scope, affected capabilities, requirement impact, and Rebuild Test impact.
+   - `specs/<capability>/spec.md` — Delta specification:
+     - Use **ONLY** `## ADDED Requirements`, `## MODIFIED Requirements`, `## REMOVED Requirements`, and `## RENAMED Requirements` as level-2 (`##`) headings.
+     - Record target files as HTML comments:
+       ```markdown
+       <!-- @generate src/<path-to-module> -->
+       <!-- @test tests/<path-to-test> -->
+       ```
+     - Give every requirement a globally unique `[REQ-XXX]` ID, RFC 2119 normative language (`SHALL` or `MUST`), and at least one `#### Scenario:` with both `- **WHEN**` and `- **THEN**`.
+   - `design.md` — Exact `@generate` / `@test` target mapping, public interfaces, types, and module contracts (matching `openspec/config.yaml`), data models/invariants, error handling, edge cases, decisions/trade-offs, and Rebuild Test notes.
+   - `tasks.md` — Ordered generation and test tasks mapped to `[REQ-XXX]` IDs, ending with archiving, locking, verification, and test gates.
+
+5. **Validate strictly**:
+   - Run:
+     ```bash
+     python3 scripts/spec_guard.py validate --strict
+     ```
+   - If the `openspec` CLI is installed, also run:
+     ```bash
+     openspec validate --all --strict
+     ```
+   - Fix any validation errors and confirm zero `TBD`/`TODO` placeholders remain.
+
+6. **Hand back for review**:
+   - Summarize the drafted files, key `[REQ-XXX]` requirements, public interfaces, and any remaining open questions.
+   - Remind the user to review the drafts (especially `specs/<capability>/spec.md`) and run `./spec propose` once satisfied.
+""",
+    "spec-review": """---
+name: spec-review
+description: >-
+  Audits an active OpenSpec change or canonical specification for strict format compliance,
+  traceability, ambiguity, missing edge cases, and Rebuild Test readiness. Use when the user
+  asks to review or critique a spec before proposing or implementing it.
+argument-hint: "[change-id or capability]"
+---
+
+# Review OpenSpec Specification
+
+Audit the target specification for correctness, completeness, and Rebuild Test readiness. **Do not edit any files unless the user explicitly asks you to apply fixes.**
+
+## Steps
+
+1. **Identify the target**:
+   - If the user passed a `<change-id>` matching `openspec/changes/<change-id>/`, review that active change (all 4 artifacts if present).
+   - If the user passed a `<capability>` matching `openspec/specs/<capability>/spec.md`, review that canonical spec.
+   - If omitted, check `./spec status` and review the single active change (or ask which change/capability to review if multiple exist).
+
+2. **Load context and run deterministic validation**:
+   - Read `AGENTS.md`, `openspec/config.yaml`, and all relevant spec/change files.
+   - Run:
+     ```bash
+     python3 scripts/spec_guard.py validate --strict
+     ```
+   - If `openspec` is installed, also run:
+     ```bash
+     openspec validate --all --strict
+     ```
+
+3. **Check Spec-as-Source invariants & quality**:
+   - **Heading rules**:
+     - Canonical specs use ONLY `## Purpose` (with `### Targets`) and `## Requirements`.
+     - Delta specs use ONLY `## ADDED/MODIFIED/REMOVED/RENAMED Requirements` and HTML comments for `@generate`/`@test`.
+   - **Uniqueness & targets**: No duplicate `[REQ-XXX]` IDs across all specs; no overlapping `@generate` (`src/`) or `@test` (`tests/`) targets; target paths fit the repository layout and tech stack defined in `openspec/config.yaml`.
+   - **Testability**: Every requirement uses `SHALL` or `MUST` and has observable `WHEN`/`THEN` scenarios covering happy paths, boundary values, and error cases.
+   - **Rebuild Test readiness**: Could a fresh agent regenerate functionally equivalent code and tests solely from this spec without guessing? Flag vague terms ("fast", "gracefully", "properly", "appropriate"), unspecified types/signatures, unstated error behavior, or hidden assumptions.
+
+4. **Report findings by severity**:
+   - Group findings under:
+     - **Blocking** (validation failures, duplicate IDs, missing targets/scenarios, untestable rules)
+     - **Ambiguity** (underspecified behavior, missing edge cases, Rebuild Test gaps)
+     - **Suggestion** (clarity, naming, decomposition improvements)
+   - Cite exact file paths and line numbers (or requirement IDs) and propose concrete replacement wording for each issue.
+""",
+    "spec-implement": """---
+name: spec-implement
+description: >-
+  Implements an approved OpenSpec change or canonical spec update by syncing canonical specs,
+  generating declared code and tests under src/ and tests/, archiving the change,
+  locking, verifying zero drift, and committing with provenance. Use when the user asks to
+  implement or apply an approved spec.
+argument-hint: "[change-id]"
+---
+
+# Implement Approved OpenSpec Change
+
+Execute the approved specification strictly under the Spec-as-Source contract in `AGENTS.md`.
+
+## Guardrails
+- Only create or edit files declared under `### Targets` (`@generate` under `src/`, `@test` under `tests/`).
+- Every generated non-binary file in `src/` and `tests/` MUST contain the exact marker within its first 20 lines, using the target language's native comment syntax (see `AGENTS.md` and `openspec/config.yaml`):
+  ```text
+  GENERATED FROM SPEC: openspec/specs/<capability>/spec.md — DO NOT EDIT MANUALLY
+  ```
+- Every `[REQ-XXX]` in each canonical spec MUST appear in at least one linked `@test` file.
+- NEVER hand-edit `openspec/spec-lock.json`.
+- NEVER pass `--no-verify` to `git commit` or `git push`.
+- Do NOT silently change intended behavior in a spec; stop and ask if the spec is ambiguous or contradictory.
+
+## Steps
+
+1. **Verify readiness**:
+   - Run `./spec status` and read `AGENTS.md` and `openspec/config.yaml`.
+   - Identify the target active change under `openspec/changes/<change-id>/` (or updated canonical spec under `openspec/specs/`).
+   - If an active change still has uncommitted edits or `TBD`/`TODO` placeholders, stop and ask the user to review and run `./spec propose` first.
+
+2. **Sync canonical specs**:
+   - Merge delta requirements into `openspec/specs/<capability>/spec.md`.
+   - Ensure each canonical spec uses ONLY `## Purpose` (with `### Targets` listing `@generate` and `@test` paths) and `## Requirements` as level-2 (`##`) headings.
+
+3. **Generate implementation and tests**:
+   - Follow the target platform, language, architecture, and testing conventions in `openspec/config.yaml`.
+   - Generate or update ONLY the declared `@generate` files under `src/` and `@test` files under `tests/`.
+   - Include the exact `GENERATED FROM SPEC:` header comment in the first 20 lines of every generated file.
+   - Reference every `[REQ-XXX]` ID in its owning `@test` file(s) (e.g., in test names, docstrings, or comments directly on the verifying test).
+
+4. **Archive, lock, verify, test, and commit**:
+   - Run:
+     ```bash
+     ./spec finish [change-id] --agent antigravity
+     ```
+     (Pass `--no-commit` if the user explicitly asked not to commit. Only pass `--reason "<explanation>"` for a pure bugfix regeneration where the canonical spec was already exact and unambiguous.)
+   - Fix any strict validation, drift, header, traceability, or test failures and re-run until green.
+
+5. **Summarize results**:
+   - Report the archived change ID (if any), generated/updated files, verified `[REQ-XXX]` IDs, test suite outcome, and remind the user the next step is `./spec push`.
+""",
+    "spec-refine": """---
+name: spec-refine
+description: >-
+  Refines an existing canonical specification under openspec/specs/<capability>/spec.md for
+  small, focused behavior updates without editing src/, tests/, or spec-lock.json. Use when
+  the user wants to tweak or clarify an existing canonical spec directly.
+argument-hint: "<capability> [requested change]"
+---
+
+# Refine Canonical Specification
+
+Make a small, targeted update to an existing canonical specification under `openspec/specs/`.
+
+## Guardrails
+- Do NOT edit `src/`, `tests/`, or `openspec/spec-lock.json`.
+- Do NOT bypass git hooks (`--no-verify`).
+- If the change is large, introduces a new capability, or spans multiple capabilities, recommend using `/spec-draft` instead.
+
+## Steps
+
+1. **Locate and read context**:
+   - Read `AGENTS.md` and `openspec/config.yaml`.
+   - Read `openspec/specs/<capability>/spec.md`.
+   - If `<capability>` was omitted or does not exist, list available capabilities under `openspec/specs/` and ask which one to refine (or suggest `/spec-draft` for a new capability).
+
+2. **Assess scope & clarify edge cases**:
+   - Confirm the update is small enough for a direct canonical spec edit.
+   - Ask concise clarifying questions for any ambiguous behavior, boundary conditions, or impact on existing `[REQ-XXX]` IDs.
+
+3. **Update the canonical spec**:
+   - Edit `openspec/specs/<capability>/spec.md`.
+   - Keep ONLY `## Purpose` (with `### Targets`) and `## Requirements` as level-2 (`##`) headings.
+   - Ensure every requirement keeps a globally unique `[REQ-XXX]` ID, uses `SHALL` or `MUST`, and includes testable `#### Scenario:` entries with `- **WHEN**` and `- **THEN**`.
+   - Keep `@generate` (`src/`) and `@test` (`tests/`) target paths accurate and non-overlapping with other specs.
+
+4. **Validate strictly**:
+   - Run:
+     ```bash
+     python3 scripts/spec_guard.py validate --strict
+     ```
+   - If the `openspec` CLI is installed, also run:
+     ```bash
+     openspec validate --all --strict
+     ```
+   - Fix any validation errors before finishing.
+
+5. **Hand back to the user**:
+   - Summarize the diff and affected `[REQ-XXX]` IDs.
+   - Tell the user to commit the spec change with:
+     ```bash
+     ./spec propose --canonical -m "<concise message>"
+     ```
+   - Remind them that code/tests must be regenerated via `/spec-implement` before pushing.
+""",
+}
+
 
 def _fmt_cmd(cmd: list[str]) -> str:
     return " ".join(shlex.quote(part) for part in cmd)
@@ -341,13 +561,55 @@ def _compute_next_step(
     return "Everything is in sync. Start a new feature with: ./spec new <change-id>"
 
 
+def _scaffold_agent_skills(
+    root: Path,
+    *,
+    force: bool = False,
+    dry_run: bool = False,
+) -> tuple[list[str], list[str]]:
+    """Scaffold Antigravity workspace skills under .agents/skills/<name>/SKILL.md."""
+    written: list[str] = []
+    skipped: list[str] = []
+    for skill_name, content in AGENT_SKILLS.items():
+        skill_path = root / ".agents" / "skills" / skill_name / "SKILL.md"
+        rel_path = spec_guard.normalize_rel_path(skill_path.relative_to(root).as_posix())
+        if skill_path.exists() and not force:
+            skipped.append(rel_path)
+            continue
+        if dry_run:
+            print(f"[dry-run] write {shlex.quote(rel_path)}")
+            written.append(rel_path)
+            continue
+        skill_path.parent.mkdir(parents=True, exist_ok=True)
+        skill_path.write_text(content.strip() + "\n", encoding="utf-8")
+        written.append(rel_path)
+    return written, skipped
+
+
 def cmd_init(root: Path, args: argparse.Namespace) -> int:
     script = root / "scripts" / "setup.sh"
     if not script.is_file():
         print("ERROR: scripts/setup.sh not found.", file=sys.stderr)
         return 1
     res = _run_cmd(root, [str(script)], dry_run=args.dry_run)
-    return res.returncode
+    if res.returncode != 0:
+        return res.returncode
+
+    if not getattr(args, "no_agent_skills", False):
+        force = bool(getattr(args, "force", False))
+        written, skipped = _scaffold_agent_skills(root, force=force, dry_run=args.dry_run)
+        print("")
+        print("Antigravity workspace skills (.agents/skills/):")
+        if written:
+            action = "Would write" if args.dry_run else "Wrote"
+            for rel in written:
+                print(f"  - {action}: {rel}")
+        if skipped:
+            for rel in skipped:
+                print(f"  - Kept existing: {rel} (use --force to overwrite)")
+        slash_cmds = ", ".join(f"/{name}" for name in AGENT_SKILLS)
+        print(f"Available slash commands: {slash_cmds}")
+    return 0
 
 
 def cmd_status(root: Path, _args: argparse.Namespace) -> int:
@@ -764,7 +1026,21 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_init = sub.add_parser("init", parents=[common], help="Configure git hooks and inspect repo health.")
+    p_init = sub.add_parser(
+        "init",
+        parents=[common],
+        help="Configure git hooks, scaffold Antigravity skills, and inspect repo health.",
+    )
+    p_init.add_argument(
+        "--force",
+        action="store_true",
+        help="Overwrite existing Antigravity skill files under .agents/skills/.",
+    )
+    p_init.add_argument(
+        "--no-agent-skills",
+        action="store_true",
+        help="Skip scaffolding Antigravity skills under .agents/skills/.",
+    )
     p_init.set_defaults(func=cmd_init)
 
     p_status = sub.add_parser("status", parents=[common], help="Show sync status and suggest the next step.")

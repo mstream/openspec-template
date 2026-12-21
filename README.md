@@ -24,11 +24,11 @@ A language-agnostic GitHub repository template combining **OpenSpec** with a **T
 ## Quickstart
 
 1. Click **Use this template** on GitHub to create your new repository, then clone it.
-2. Run the one-line setup script to enable local git hooks:
+2. Run the one-line setup script to enable local git hooks and scaffold Antigravity workspace slash commands:
    ```bash
    ./spec init
    ```
-   *(Runs `./scripts/setup.sh` under the hood.)*
+   *(Runs `./scripts/setup.sh` and creates `.agents/skills/*/SKILL.md` for `/spec-draft`, `/spec-review`, `/spec-implement`, and `/spec-refine`.)*
 3. *(Optional)* Install the OpenSpec CLI locally for interactive proposal/archive commands and local strict CLI validation:
    ```bash
    npm install -g @fission-ai/openspec@latest
@@ -50,6 +50,7 @@ A language-agnostic GitHub repository template combining **OpenSpec** with a **T
 ```text
 ├── spec                                       # Simplified workflow CLI orchestrating git, openspec, spec_guard, and tests
 ├── AGENTS.md                                  # Universal Spec-as-Source constitution for AI agents
+├── .agents/skills/                            # Repo-level Antigravity slash commands (/spec-draft, /spec-review, /spec-implement, /spec-refine)
 ├── openspec/
 │   ├── config.yaml                            # OpenSpec project config (uses `spec-as-source` schema)
 │   ├── spec-policy.json                       # Machine-readable enforcement policy for spec_guard.py
@@ -135,7 +136,7 @@ By default, `.github/workflows/spec-semantic-audit.yml` **skips cleanly** when n
 
 ```bash
 # Simplified workflow CLI (recommended)
-./spec init                                    # Enable local git hooks
+./spec init                                    # Enable local git hooks and scaffold Antigravity skills (--force / --no-agent-skills)
 ./spec status                                  # Show sync status and next recommended step
 ./spec new <change-id>                         # Create branch and scaffold a new change
 ./spec propose [change-id]                     # Validate and commit spec proposal (--canonical for main specs)
