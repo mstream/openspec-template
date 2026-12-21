@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -191,6 +192,15 @@ class TestRealRepoCli(unittest.TestCase):
         self.assertIn("Next step:", status_res.stdout)
 
     def test_committed_antigravity_skills_match_cli_templates(self) -> None:
+        expected_names = {
+            "spec-bootstrap",
+            "spec-draft",
+            "spec-review",
+            "spec-implement",
+            "spec-refine",
+        }
+        self.assertEqual(set(spec_cli.AGENT_SKILLS.keys()), expected_names)
+        stack_re = re.compile(r"\b(swift|ios|xcode|xcworkspace|xcodeproj)\b", re.IGNORECASE)
         for skill_name, expected_content in spec_cli.AGENT_SKILLS.items():
             skill_file = REPO_ROOT / ".agents" / "skills" / skill_name / "SKILL.md"
             self.assertTrue(skill_file.is_file(), f"Missing committed skill: {skill_file}")
@@ -198,6 +208,10 @@ class TestRealRepoCli(unittest.TestCase):
             self.assertTrue(actual.startswith("---\n"), f"{skill_file} must start with YAML frontmatter")
             self.assertIn(f"name: {skill_name}\n", actual)
             self.assertIn("description:", actual)
+            self.assertIsNone(
+                stack_re.search(actual),
+                f"Skill `{skill_name}` must remain technology-agnostic",
+            )
             self.assertEqual(actual, expected_content.strip() + "\n")
 
 
