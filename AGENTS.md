@@ -110,7 +110,14 @@ When asked to implement or apply a change:
    python3 scripts/spec_guard.py lock --agent "$SPEC_AGENT"
    ```
    (Optionally pass `--change-id <change-id>` to record provenance.)
-5. **Verify zero drift and run tests**:
+5. **Semantic self-audit (before locking & committing)**:
+   Perform an independent line-by-line audit (ideally via a fresh read-only review pass or subagent) comparing every added or modified canonical spec requirement and `#### Scenario:` against `src/` and `tests/`:
+   - Verify exact numeric values, signs (`+` vs `-`), units, and boundary inequalities (`<` vs `<=`).
+   - Verify test tolerances match the spec strictly (never looser than specified).
+   - Verify every scenario clause, edge case, and invalid/error input named in the spec has an explicit verifying assertion in the linked `@test` file(s).
+   - Verify no contradictions, unrequested behavior, or leftover removed APIs remain.
+   - If an LLM API key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY`) is configured locally, run `./spec finish --agent "$SPEC_AGENT" --semantic` (or `./spec check --semantic` after committing) to catch semantic drift before pushing.
+6. **Verify zero drift and run tests**:
    ```bash
    python3 scripts/spec_guard.py verify --strict
    ./scripts/run-tests.sh
@@ -119,7 +126,7 @@ When asked to implement or apply a change:
    ```bash
    openspec validate --all --strict
    ```
-6. **Commit with provenance**:
+7. **Commit with provenance**:
    Keep `SPEC_AGENT` exported when running `git commit`. The `prepare-commit-msg` hook automatically appends:
    ```text
    Generated-By: <agent-name>

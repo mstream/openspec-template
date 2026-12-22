@@ -773,6 +773,32 @@ class TestSemanticAudit(unittest.TestCase):
         self.assertEqual(result, expected_text)
         self.assertNotIn("internal thought", result)
 
+    def test_working_tree_mode_detects_uncommitted_spec_and_code(self) -> None:
+        greeting_py = self.repo / "src/greeting.py"
+        greeting_py.write_text(
+            greeting_py.read_text(encoding="utf-8") + "\n# uncommitted edit\n",
+            encoding="utf-8",
+        )
+        rc = semantic_audit.main(
+            [
+                "--root",
+                str(self.repo),
+                "--base-ref",
+                self.head_sha,
+                "--working-tree",
+                "--dry-run",
+            ]
+        )
+        self.assertEqual(rc, 0)
+        prompt, specs = semantic_audit._collect_context(
+            self.repo,
+            self.head_sha,
+            "HEAD",
+            working_tree=True,
+        )
+        self.assertIn("openspec/specs/greeting/spec.md", specs)
+        self.assertIn("# uncommitted edit", prompt)
+
 
 if __name__ == "__main__":
     unittest.main()

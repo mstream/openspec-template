@@ -232,15 +232,23 @@ Execute the approved specification strictly under the Spec-as-Source contract in
    - Include the exact `GENERATED FROM SPEC:` header comment in the first 20 lines of every generated file.
    - Reference every `[REQ-XXX]` ID in its owning `@test` file(s) (e.g., in test names, docstrings, or comments directly on the verifying test).
 
-4. **Archive, lock, verify, test, and commit**:
+4. **Semantic self-audit (before finishing)**:
+   - Perform an independent line-by-line audit (ideally via a fresh read-only review pass or subagent to avoid confirmation bias) comparing every added or modified canonical spec requirement and `#### Scenario:` against `src/` and `tests/`:
+     - Verify exact numeric values, signs (`+` vs `-`), units, and boundary inequalities (`<` vs `<=`).
+     - Verify test tolerances match the spec strictly (never looser than specified).
+     - Verify every scenario clause, edge case, and invalid/error input named in the spec has an explicit verifying assertion in the linked `@test` file(s).
+     - Verify no contradictions, unrequested behavior, or leftover removed APIs remain.
+   - If an LLM API key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY`) is configured locally, run `./spec finish [change-id] --agent antigravity --semantic` (or `./spec check --semantic` after committing) to catch semantic drift before pushing.
+
+5. **Archive, lock, verify, test, and commit**:
    - Run:
      ```bash
      ./spec finish [change-id] --agent antigravity
      ```
-     (Pass `--no-commit` if the user explicitly asked not to commit. Only pass `--reason "<explanation>"` for a pure bugfix regeneration where the canonical spec was already exact and unambiguous.)
-   - Fix any strict validation, drift, header, traceability, or test failures and re-run until green.
+     (Pass `--semantic` to run the local LLM semantic drift audit before committing, `--no-commit` if the user explicitly asked not to commit, or `--reason "<explanation>"` for a pure bugfix regeneration where the canonical spec was already exact and unambiguous.)
+   - Fix any strict validation, drift, header, traceability, semantic audit, or test failures and re-run until green.
 
-5. **Summarize results**:
+6. **Summarize results**:
    - Report the archived change ID (if any), generated/updated files, verified `[REQ-XXX]` IDs, test suite outcome, and remind the user the next step is `./spec push`.
 """,
     "spec-refine": """---
@@ -441,6 +449,58 @@ def _run_tests(root: Path, *, dry_run: bool = False) -> int:
         print("ERROR: scripts/run-tests.sh not found.", file=sys.stderr)
         return 1
     res = _run_cmd(root, [str(script)], dry_run=dry_run)
+    return res.returncode
+
+
+def _has_semantic_audit_key() -> bool:
+    return any(
+        os.environ.get(name, "").strip()
+        for name in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY")
+    )
+
+
+def _resolve_semantic_base_ref(root: Path, explicit_base: str, *, working_tree: bool) -> str:
+    if explicit_base.strip():
+        return explicit_base.strip()
+    head_proc = spec_guard.run_git(root, "rev-parse", "--verify", "--quiet", "HEAD", check=False)
+    head_sha = head_proc.stdout.strip() if head_proc.returncode == 0 else ""
+    for candidate in ("origin/main", "origin/master", "main", "master"):
+        ref_proc = spec_guard.run_git(root, "rev-parse", "--verify", "--quiet", candidate, check=False)
+        if ref_proc.returncode != 0:
+            continue
+        mb_proc = spec_guard.run_git(root, "merge-base", candidate, "HEAD", check=False)
+        if mb_proc.returncode == 0 and mb_proc.stdout.strip():
+            mb = mb_proc.stdout.strip()
+            if working_tree or mb != head_sha:
+                return mb
+    return ""
+
+
+def _run_semantic_audit(
+    root: Path,
+    *,
+    base_ref: str = "",
+    working_tree: bool = False,
+    require_key: bool = False,
+    dry_run: bool = False,
+) -> int:
+    audit_script = root / "scripts" / "semantic_audit.py"
+    if not audit_script.is_file():
+        if require_key:
+            print("ERROR: scripts/semantic_audit.py not found.", file=sys.stderr)
+            return 1
+        return 0
+    resolved_base = _resolve_semantic_base_ref(root, base_ref, working_tree=working_tree)
+    cmd = [sys.executable, str(audit_script), "--root", str(root)]
+    if resolved_base:
+        cmd.extend(["--base-ref", resolved_base])
+    if working_tree:
+        cmd.append("--working-tree")
+    else:
+        cmd.extend(["--head-ref", "HEAD"])
+    if require_key:
+        cmd.append("--require-key")
+    res = _run_cmd(root, cmd, dry_run=dry_run)
     return res.returncode
 
 
@@ -926,6 +986,18 @@ def cmd_finish(root: Path, args: argparse.Namespace) -> int:
         if rc != 0:
             return rc
 
+    # 4b. Optionally run local semantic drift audit before committing.
+    if args.semantic:
+        rc = _run_semantic_audit(
+            root,
+            base_ref=args.base_ref,
+            working_tree=True,
+            require_key=True,
+            dry_run=args.dry_run,
+        )
+        if rc != 0:
+            return rc
+
     # 5. Stage and commit with SPEC_AGENT provenance (never --no-verify).
     if args.no_commit:
         return 0
@@ -985,6 +1057,27 @@ def cmd_check(root: Path, args: argparse.Namespace) -> int:
         if rc != 0:
             return rc
 
+    if args.semantic:
+        rc = _run_semantic_audit(
+            root,
+            base_ref=args.base_ref,
+            working_tree=False,
+            require_key=True,
+            dry_run=args.dry_run,
+        )
+        if rc != 0:
+            return rc
+    elif not args.no_semantic and _has_semantic_audit_key():
+        rc = _run_semantic_audit(
+            root,
+            base_ref=args.base_ref,
+            working_tree=False,
+            require_key=False,
+            dry_run=args.dry_run,
+        )
+        if rc != 0:
+            return rc
+
     return 0
 
 
@@ -994,7 +1087,13 @@ def cmd_push(root: Path, args: argparse.Namespace) -> int:
         print("ERROR: cannot push from a detached HEAD. Checkout a branch first.", file=sys.stderr)
         return 1
 
-    check_args = argparse.Namespace(quick=args.skip_tests, dry_run=args.dry_run)
+    check_args = argparse.Namespace(
+        quick=args.skip_tests,
+        semantic=args.semantic,
+        no_semantic=args.no_semantic,
+        base_ref=args.base_ref,
+        dry_run=args.dry_run,
+    )
     rc = cmd_check(root, check_args)
     if rc != 0:
         return rc
@@ -1127,15 +1226,43 @@ def build_parser() -> argparse.ArgumentParser:
     p_finish.add_argument("--reason", default=None, help="Add Spec-Regenerate-Reason trailer for pure bugfix regeneration.")
     p_finish.add_argument("--no-commit", action="store_true", help="Archive, lock, verify, and test without committing.")
     p_finish.add_argument("--skip-tests", action="store_true", help="Skip running ./scripts/run-tests.sh.")
+    p_finish.add_argument(
+        "--semantic",
+        action="store_true",
+        help="Run scripts/semantic_audit.py --working-tree --require-key before committing.",
+    )
+    p_finish.add_argument("--base-ref", default="", help="Base git ref for semantic drift audit.")
     p_finish.set_defaults(func=cmd_finish)
 
     p_check = sub.add_parser("check", parents=[common], help="Run strict validation, drift checks, and tests.")
     p_check.add_argument("--quick", action="store_true", help="Skip running ./scripts/run-tests.sh.")
+    p_check.add_argument(
+        "--semantic",
+        action="store_true",
+        help="Run scripts/semantic_audit.py --require-key (fails if no API key is set).",
+    )
+    p_check.add_argument(
+        "--no-semantic",
+        action="store_true",
+        help="Skip local semantic drift audit even if an LLM API key is set.",
+    )
+    p_check.add_argument("--base-ref", default="", help="Base git ref for semantic drift audit.")
     p_check.set_defaults(func=cmd_check)
 
     p_push = sub.add_parser("push", parents=[common], help="Run checks and push the current branch with upstream tracking.")
     p_push.add_argument("--remote", default="origin", help="Git remote name (default: origin).")
     p_push.add_argument("--skip-tests", action="store_true", help="Skip test suite during pre-push check.")
+    p_push.add_argument(
+        "--semantic",
+        action="store_true",
+        help="Require local semantic drift audit before pushing.",
+    )
+    p_push.add_argument(
+        "--no-semantic",
+        action="store_true",
+        help="Skip local semantic drift audit even if an LLM API key is set.",
+    )
+    p_push.add_argument("--base-ref", default="", help="Base git ref for semantic drift audit.")
     p_push.set_defaults(func=cmd_push)
 
     p_rebuild = sub.add_parser("rebuild", parents=[common], help="Remove generated files in src/ and tests/ for the Rebuild Test.")

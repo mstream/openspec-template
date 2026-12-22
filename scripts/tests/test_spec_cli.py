@@ -91,6 +91,7 @@ def _copy_cli_infra(dst: Path) -> None:
         "openspec/spec-policy.json",
         "openspec/schemas",
         ".githooks",
+        "scripts/semantic_audit.py",
         "scripts/spec_cli.py",
         "scripts/spec_guard.py",
         "scripts/setup.sh",
@@ -123,7 +124,14 @@ def _copy_cli_infra(dst: Path) -> None:
     stub_tests = dst / "scripts/run-tests.sh"
     stub_tests.write_text(STUB_RUN_TESTS, encoding="utf-8")
 
-    for path in (dst / "spec", dst / "scripts/spec_cli.py", dst / "scripts/spec_guard.py", dst / "scripts/setup.sh", stub_tests):
+    for path in (
+        dst / "spec",
+        dst / "scripts/semantic_audit.py",
+        dst / "scripts/spec_cli.py",
+        dst / "scripts/spec_guard.py",
+        dst / "scripts/setup.sh",
+        stub_tests,
+    ):
         path.chmod(0o755)
     for hook in (dst / ".githooks").iterdir():
         hook.chmod(0o755)
@@ -137,6 +145,8 @@ def _run(
 ) -> subprocess.CompletedProcess[str]:
     merged_env = os.environ.copy()
     merged_env.pop("SPEC_AGENT", None)
+    for key in ("ANTHROPIC_API_KEY", "OPENAI_API_KEY", "GEMINI_API_KEY"):
+        merged_env.pop(key, None)
     # Isolate temp repos from the user's global git config (e.g., global core.hooksPath).
     merged_env["GIT_CONFIG_NOSYSTEM"] = "1"
     merged_env["GIT_CONFIG_GLOBAL"] = os.devnull
@@ -494,6 +504,112 @@ class TestSpecCliWorkflows(unittest.TestCase):
             self.assertFalse((repo / "tests/test_greeting.py").exists())
             self.assertTrue((repo / "src/.gitkeep").is_file())
             self.assertTrue((repo / "tests/.gitkeep").is_file())
+
+    def test_semantic_audit_flags_on_check_finish_and_push(self) -> None:
+        stub_audit = """#!/usr/bin/env python3
+import os, sys
+print("STUB_AUDIT_ARGS:", " ".join(sys.argv[1:]))
+if os.environ.get("STUB_FAIL") == "1":
+    sys.exit(1)
+sys.exit(0)
+"""
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            remote = base / "remote.git"
+            repo = base / "work"
+            assert subprocess.run(["git", "init", "--bare", str(remote)], check=False, capture_output=True).returncode == 0
+            _init_git_repo(repo)
+            assert _run(repo, ["git", "remote", "add", "origin", str(remote)]).returncode == 0
+            self.assertEqual(_run(repo, ["./spec", "push"], hide_openspec=True).returncode, 0)
+
+            self.assertEqual(_run(repo, ["./spec", "new", "greeting"], hide_openspec=True).returncode, 0)
+            _write(repo, "openspec/changes/greeting/specs/greeting/spec.md", VALID_DELTA)
+            self.assertEqual(_run(repo, ["./spec", "propose"], hide_openspec=True).returncode, 0)
+            _write(repo, "openspec/specs/greeting/spec.md", VALID_SPEC)
+            _write(repo, "src/greeting.py", VALID_CODE)
+            _write(repo, "tests/test_greeting.py", VALID_TEST)
+
+            # --semantic fails when no API key is set.
+            no_key = _run(repo, ["./spec", "check", "--quick", "--semantic"], hide_openspec=True)
+            self.assertNotEqual(no_key.returncode, 0)
+
+            # --dry-run --semantic prints semantic_audit.py with --require-key.
+            dry = _run(repo, ["./spec", "check", "--dry-run", "--semantic"], hide_openspec=True)
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            self.assertIn("semantic_audit.py", dry.stdout)
+            self.assertIn("--require-key", dry.stdout)
+
+            # Install stub semantic auditor for deterministic CLI wiring checks.
+            audit_path = repo / "scripts/semantic_audit.py"
+            audit_path.write_text(stub_audit, encoding="utf-8")
+            audit_path.chmod(0o755)
+            # Commit stub so git working tree stays clean for subsequent finish/push checks.
+            assert _run(repo, ["git", "add", "scripts/semantic_audit.py"]).returncode == 0
+            assert _run(repo, ["git", "commit", "-m", "Install stub semantic auditor"]).returncode == 0
+
+            # finish --semantic fails and blocks commit when audit fails.
+            head_before = _run(repo, ["git", "rev-parse", "HEAD"]).stdout.strip()
+            fin_fail = _run(
+                repo,
+                ["./spec", "finish", "--agent", "claude-code", "--semantic"],
+                env={"GEMINI_API_KEY": "dummy", "STUB_FAIL": "1"},
+                hide_openspec=True,
+            )
+            self.assertNotEqual(fin_fail.returncode, 0)
+            self.assertIn("--working-tree", fin_fail.stdout)
+            self.assertIn("--require-key", fin_fail.stdout)
+            self.assertEqual(_run(repo, ["git", "rev-parse", "HEAD"]).stdout.strip(), head_before)
+
+            # finish --semantic succeeds and commits when audit passes.
+            fin_ok = _run(
+                repo,
+                ["./spec", "finish", "--agent", "claude-code", "--semantic"],
+                env={"GEMINI_API_KEY": "dummy"},
+                hide_openspec=True,
+            )
+            self.assertEqual(fin_ok.returncode, 0, fin_ok.stderr)
+            self.assertIn("--working-tree", fin_ok.stdout)
+            self.assertIn("--require-key", fin_ok.stdout)
+            self.assertNotEqual(_run(repo, ["git", "rev-parse", "HEAD"]).stdout.strip(), head_before)
+
+            # check auto-invokes semantic audit when an API key is set.
+            chk_auto = _run(
+                repo,
+                ["./spec", "check", "--quick"],
+                env={"GEMINI_API_KEY": "dummy"},
+                hide_openspec=True,
+            )
+            self.assertEqual(chk_auto.returncode, 0, chk_auto.stderr)
+            self.assertIn("STUB_AUDIT_ARGS:", chk_auto.stdout)
+
+            # check --no-semantic skips semantic audit even when an API key is set.
+            chk_skip = _run(
+                repo,
+                ["./spec", "check", "--quick", "--no-semantic"],
+                env={"GEMINI_API_KEY": "dummy"},
+                hide_openspec=True,
+            )
+            self.assertEqual(chk_skip.returncode, 0, chk_skip.stderr)
+            self.assertNotIn("STUB_AUDIT_ARGS:", chk_skip.stdout)
+
+            # push auto-invokes semantic audit and blocks push when audit fails.
+            push_fail = _run(
+                repo,
+                ["./spec", "push"],
+                env={"GEMINI_API_KEY": "dummy", "STUB_FAIL": "1"},
+                hide_openspec=True,
+            )
+            self.assertNotEqual(push_fail.returncode, 0)
+            self.assertIn("STUB_AUDIT_ARGS:", push_fail.stdout)
+
+            push_ok = _run(
+                repo,
+                ["./spec", "push"],
+                env={"GEMINI_API_KEY": "dummy"},
+                hide_openspec=True,
+            )
+            self.assertEqual(push_ok.returncode, 0, push_ok.stderr)
+            self.assertIn("STUB_AUDIT_ARGS:", push_ok.stdout)
 
 
 if __name__ == "__main__":

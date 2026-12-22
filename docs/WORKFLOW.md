@@ -10,9 +10,9 @@ The repository includes a **`./spec`** workflow CLI that orchestrates `git`, `op
 | `./spec status` | Anyone | Git branch/dirty/upstream state + `spec_guard.py` status + next-step hint |
 | `./spec new <change-id>` | Human | `git checkout -b feat/<change-id>` + `openspec new change <change-id>` (or template scaffold) |
 | `./spec propose [change-id]` | Human | `spec_guard.py validate --strict` + `openspec validate --all --strict` + `git add` + `git commit` |
-| `./spec finish [change-id] --agent <id>` | Agent | Archive change + `spec_guard.py lock` + `spec_guard.py verify --strict` + `openspec validate` + `./scripts/run-tests.sh` + `git add` + `SPEC_AGENT=<id> git commit` |
-| `./spec check` | Anyone | `spec_guard.py validate --strict` + `openspec validate --all --strict` + `spec_guard.py verify --strict` + `./scripts/run-tests.sh` |
-| `./spec push` | Anyone | `./spec check` + `git push -u origin <current-branch>` |
+| `./spec finish [change-id] --agent <id>` | Agent | Archive change + `spec_guard.py lock` + `spec_guard.py verify --strict` + `openspec validate` + `./scripts/run-tests.sh` + optional `--semantic` drift audit + `git add` + `SPEC_AGENT=<id> git commit` |
+| `./spec check` | Anyone | `spec_guard.py validate --strict` + `openspec validate --all --strict` + `spec_guard.py verify --strict` + `./scripts/run-tests.sh` + local semantic drift audit (auto when an LLM API key env var is set, or required via `--semantic`) |
+| `./spec push` | Anyone | `./spec check` (including `--semantic` / `--no-semantic` / `--base-ref`) + `git push -u origin <current-branch>` |
 | `./spec rebuild` | Anyone | Delete non-exempt files in `src/` & `tests/` + print Rebuild Test instructions |
 
 ---
@@ -80,24 +80,26 @@ Point your coding agent (Claude Code, Codex, Cursor, Copilot, Gemini, etc.) at `
          """Verifies [REQ-001]."""
          assert greet("Ada") == "Hello, Ada!"
      ```
-2. **Archive, lock, verify, run tests, and commit in one command**:
+2. **Run a semantic self-audit** before finalizing: verify every changed requirement's exact signs, numeric values, tolerances, and error/edge-case scenarios are asserted in `tests/` with no contradictions or unrequested behavior (ideally via a fresh read-only review pass or subagent).
+3. **Archive, lock, verify, run tests, and commit in one command**:
    ```bash
    ./spec finish --agent claude-code
    ```
-   *(Or pass `-m "Implement user-greeting from spec"`, `--no-commit`, or `--skip-tests`.)*
+   *(Pass `--semantic` to run `scripts/semantic_audit.py --working-tree --require-key` before committing, `--base-ref <ref>` to override the base commit, `-m "Implement user-greeting from spec"`, `--no-commit`, or `--skip-tests`.)*
 
    Under the hood, `./spec finish` runs:
    - `openspec archive user-greeting --yes` (passing `--skip-specs` if canonical specs already exist, or moving to `openspec/changes/archive/` when `openspec` isn't installed)
    - `python3 scripts/spec_guard.py lock --agent claude-code --change-id user-greeting`
    - `python3 scripts/spec_guard.py verify --strict` and `openspec validate --all --strict`
    - `./scripts/run-tests.sh`
+   - `python3 scripts/semantic_audit.py --working-tree --require-key` (when `--semantic` is passed)
    - `git add -A -- openspec src tests` and `SPEC_AGENT=claude-code git commit` (never `--no-verify`)
 
 ### Step C — Push & CI Verification
 ```bash
 ./spec push
 ```
-Runs `./spec check` and then `git push -u origin <current-branch>`. `.githooks/pre-push` validates strict lockfile sync, commit trailers, spec-change coupling, and OpenSpec CLI strict rules before bytes leave your machine. GitHub Actions re-runs the exact same checks plus optional LLM semantic drift auditing.
+Runs `./spec check` (which automatically runs `scripts/semantic_audit.py` whenever `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY` is set; pass `--semantic` to require it or `--no-semantic` to skip it, and `--base-ref <ref>` to choose a base ref) and then `git push -u origin <current-branch>`. `.githooks/pre-push` validates strict lockfile sync, commit trailers, spec-change coupling, and OpenSpec CLI strict rules before bytes leave your machine. GitHub Actions re-runs the exact same checks plus optional LLM semantic drift auditing.
 
 ---
 

@@ -40,13 +40,21 @@ Execute the approved specification strictly under the Spec-as-Source contract in
    - Include the exact `GENERATED FROM SPEC:` header comment in the first 20 lines of every generated file.
    - Reference every `[REQ-XXX]` ID in its owning `@test` file(s) (e.g., in test names, docstrings, or comments directly on the verifying test).
 
-4. **Archive, lock, verify, test, and commit**:
+4. **Semantic self-audit (before finishing)**:
+   - Perform an independent line-by-line audit (ideally via a fresh read-only review pass or subagent to avoid confirmation bias) comparing every added or modified canonical spec requirement and `#### Scenario:` against `src/` and `tests/`:
+     - Verify exact numeric values, signs (`+` vs `-`), units, and boundary inequalities (`<` vs `<=`).
+     - Verify test tolerances match the spec strictly (never looser than specified).
+     - Verify every scenario clause, edge case, and invalid/error input named in the spec has an explicit verifying assertion in the linked `@test` file(s).
+     - Verify no contradictions, unrequested behavior, or leftover removed APIs remain.
+   - If an LLM API key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY`) is configured locally, run `./spec finish [change-id] --agent antigravity --semantic` (or `./spec check --semantic` after committing) to catch semantic drift before pushing.
+
+5. **Archive, lock, verify, test, and commit**:
    - Run:
      ```bash
      ./spec finish [change-id] --agent antigravity
      ```
-     (Pass `--no-commit` if the user explicitly asked not to commit. Only pass `--reason "<explanation>"` for a pure bugfix regeneration where the canonical spec was already exact and unambiguous.)
-   - Fix any strict validation, drift, header, traceability, or test failures and re-run until green.
+     (Pass `--semantic` to run the local LLM semantic drift audit before committing, `--no-commit` if the user explicitly asked not to commit, or `--reason "<explanation>"` for a pure bugfix regeneration where the canonical spec was already exact and unambiguous.)
+   - Fix any strict validation, drift, header, traceability, semantic audit, or test failures and re-run until green.
 
-5. **Summarize results**:
+6. **Summarize results**:
    - Report the archived change ID (if any), generated/updated files, verified `[REQ-XXX]` IDs, test suite outcome, and remind the user the next step is `./spec push`.
