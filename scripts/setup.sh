@@ -23,5 +23,16 @@ else
   echo "      Install locally with: npm install -g @fission-ai/openspec@latest"
 fi
 
+CONFIGURE_RULESET=0
+if [ "${1:-}" = "--configure-github-ruleset" ]; then
+  CONFIGURE_RULESET=1
+  shift
+fi
+
 echo ""
 python3 scripts/spec_guard.py status
+
+if [ "$CONFIGURE_RULESET" -eq 1 ]; then
+  echo ""
+  python3 scripts/configure-github-ruleset.py "$@"
+fi

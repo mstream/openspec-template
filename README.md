@@ -78,6 +78,7 @@ A language-agnostic GitHub repository template combining **OpenSpec** with a **T
 ├── .gitattributes                             # Collapses generated diffs in GitHub PRs
 ├── scripts/
 │   ├── setup.sh                               # Configures git hooks and verifies prerequisites
+│   ├── configure-github-ruleset.py            # Configures/audits GitHub branch ruleset (strict up-to-date checks)
 │   ├── run-tests.sh                           # Runs guard tests + configured project test command
 │   ├── spec_cli.py                            # Implementation behind the ./spec workflow CLI
 │   ├── spec_guard.py                          # Zero-dependency Spec-as-Source validator/locker/verifier
@@ -113,7 +114,14 @@ After creating a repository from this template, enable a **Branch Ruleset** (or 
    - Enable **Require review from Code Owners** (update teams in [`.github/CODEOWNERS`](.github/CODEOWNERS)).
 2. **Require status checks to pass before merging**
    - Add **`OpenSpec & Spec-as-Source Guard`** (from `.github/workflows/spec-guard.yml`).
+   - Enable **Require branches to be up to date before merging** (`strict_required_status_checks_policy: true`) since `spec-guard.yml` runs on `pull_request` (and `workflow_dispatch`) rather than duplicating runs on `push: [main]`.
    - Optionally add **`Optional LLM Semantic Drift Audit`** once an API key secret is configured.
+   - Automate or audit this ruleset with:
+     ```bash
+     ./scripts/configure-github-ruleset.py          # Create or update "Protect main"
+     ./scripts/configure-github-ruleset.py --check  # Read-only compliance check
+     ./scripts/setup.sh --configure-github-ruleset  # Run local setup + configure ruleset
+     ```
 3. **Prevent bypassing**
    - Disable direct pushes and force pushes to `main`.
 
