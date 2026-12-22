@@ -83,7 +83,13 @@ def _truncate(text: str, limit: int) -> str:
     return text[:limit] + f"\n... [truncated {len(text) - limit} chars]"
 
 
-def _collect_context(root: Path, base_ref: str, head_ref: str) -> tuple[str, list[str]]:
+def _collect_context(
+    root: Path,
+    base_ref: str,
+    head_ref: str,
+    *,
+    working_tree: bool = False,
+) -> tuple[str, list[str]]:
     """Collect changed specs, associated locked code/tests, and diff."""
     policy_path = root / "openspec/spec-policy.json"
     policy = json.loads(policy_path.read_text(encoding="utf-8")) if policy_path.is_file() else {}
@@ -95,7 +101,31 @@ def _collect_context(root: Path, base_ref: str, head_ref: str) -> tuple[str, lis
     base = "" if (not base_ref or base_ref == ZERO_SHA) else base_ref
     head = head_ref or "HEAD"
 
-    if base:
+    if working_tree:
+        untracked_proc = _run_git(
+            root,
+            "ls-files",
+            "--others",
+            "--exclude-standard",
+            "-z",
+            "--",
+            spec_dir,
+            *code_dirs,
+            *test_dirs,
+        )
+        untracked_files = [p for p in untracked_proc.stdout.split("\0") if p] if untracked_proc.returncode == 0 else []
+        if base:
+            changed_proc = _run_git(root, "diff", "--name-only", "-z", base)
+            diff_proc = _run_git(root, "diff", base, "--", spec_dir, *code_dirs, *test_dirs)
+            tracked_changed = [p for p in changed_proc.stdout.split("\0") if p] if changed_proc.returncode == 0 else []
+            changed_files = sorted(set(tracked_changed) | set(untracked_files))
+            diff_text = diff_proc.stdout if diff_proc.returncode == 0 else ""
+        else:
+            tracked_proc = _run_git(root, "ls-files", "-z", "--", spec_dir, *code_dirs, *test_dirs)
+            tracked_files = [p for p in tracked_proc.stdout.split("\0") if p] if tracked_proc.returncode == 0 else []
+            changed_files = sorted(set(tracked_files) | set(untracked_files))
+            diff_text = "(full working tree snapshot — no base ref provided)"
+    elif base:
         changed_proc = _run_git(root, "diff", "--name-only", "-z", f"{base}..{head}")
         diff_proc = _run_git(root, "diff", f"{base}..{head}", "--", spec_dir, *code_dirs, *test_dirs)
         changed_files = [p for p in changed_proc.stdout.split("\0") if p] if changed_proc.returncode == 0 else []
@@ -360,12 +390,22 @@ def main(argv: list[str] | None = None) -> int:
         help="LLM provider (default: auto-detect from API key env vars).",
     )
     parser.add_argument("--output-markdown", default="", help="Optional path to write Markdown report.")
+    parser.add_argument(
+        "--working-tree",
+        action="store_true",
+        help="Audit working tree changes (staged, unstaged, and untracked) instead of committed --head-ref.",
+    )
     parser.add_argument("--dry-run", action="store_true", help="Build context and print stats without calling API.")
     parser.add_argument("--require-key", action="store_true", help="Fail instead of skipping if no API key is set.")
     args = parser.parse_args(argv)
 
     root = Path(args.root).resolve()
-    prompt_context, specs_checked = _collect_context(root, args.base_ref, args.head_ref)
+    prompt_context, specs_checked = _collect_context(
+        root,
+        args.base_ref,
+        args.head_ref,
+        working_tree=args.working_tree,
+    )
 
     if not specs_checked:
         msg = "Semantic drift audit skipped: no canonical specs or linked generated files changed.\n"
