@@ -16,6 +16,7 @@ Configure this repository for a target platform and tech stack so specs, local c
 - Do NOT create or edit anything under `src/`, `tests/`, `openspec/specs/`, or `openspec/spec-lock.json`.
 - Do NOT disable or weaken enforcement flags in `openspec/spec-policy.json` (only update `test_command` and, if strictly required, `binary_extensions_skip_header`).
 - Do NOT modify `openspec/schemas/spec-as-source/schema.yaml` or remove OpenSpec / `spec_guard.py` CI gates.
+- Keep `openspec/template-sync.json` intact so future upstream template improvements can be synced with `/spec-sync-template` without overwriting bootstrapped stack files.
 - Do NOT pass `--no-verify` to `git commit` or `git push`.
 - Ensure the configured `test_command` (or optional wrapper script) exits `0` cleanly with an informative skip message when no build manifest or project files exist yet, so `./spec check` and CI pass immediately before the first feature is implemented.
 

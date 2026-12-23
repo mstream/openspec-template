@@ -198,7 +198,18 @@ class TestRealRepoCli(unittest.TestCase):
     def test_help_and_status_on_real_repo(self) -> None:
         help_res = _run(REPO_ROOT, ["./spec", "--help"])
         self.assertEqual(help_res.returncode, 0, help_res.stderr)
-        for cmd in ("init", "status", "new", "propose", "finish", "check", "push", "rebuild"):
+        for cmd in (
+            "init",
+            "status",
+            "new",
+            "propose",
+            "finish",
+            "check",
+            "push",
+            "rebuild",
+            "audit",
+            "sync-template",
+        ):
             self.assertIn(cmd, help_res.stdout)
 
         status_res = _run(REPO_ROOT, ["./spec", "status"])
@@ -213,6 +224,8 @@ class TestRealRepoCli(unittest.TestCase):
             "spec-review",
             "spec-implement",
             "spec-refine",
+            "spec-audit",
+            "spec-sync-template",
         }
         self.assertEqual(set(spec_cli.AGENT_SKILLS.keys()), expected_names)
         stack_re = re.compile(r"\b(swift|ios|xcode|xcworkspace|xcodeproj)\b", re.IGNORECASE)
@@ -610,6 +623,204 @@ sys.exit(0)
             )
             self.assertEqual(push_ok.returncode, 0, push_ok.stderr)
             self.assertIn("STUB_AUDIT_ARGS:", push_ok.stdout)
+
+    def test_audit_command_generates_local_bundle_without_api_key(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            repo = Path(tmp)
+            _init_git_repo(repo)
+
+            # Add canonical spec and generated targets WITHOUT locking yet.
+            _write(repo, "openspec/specs/greeting/spec.md", VALID_SPEC)
+            _write(repo, "src/greeting.py", VALID_CODE)
+            _write(repo, "tests/test_greeting.py", VALID_TEST)
+
+            summary_res = _run(repo, ["./spec", "audit"], hide_openspec=True)
+            self.assertEqual(summary_res.returncode, 0, summary_res.stderr)
+            self.assertIn("openspec/specs/greeting/spec.md", summary_res.stdout)
+            self.assertIn("src/greeting.py", summary_res.stdout)
+            self.assertIn("tests/test_greeting.py", summary_res.stdout)
+            self.assertIn("FRESH read-only review subagent", summary_res.stdout)
+
+            prompt_res = _run(repo, ["./spec", "audit", "--prompt"], hide_openspec=True)
+            self.assertEqual(prompt_res.returncode, 0, prompt_res.stderr)
+            self.assertIn("missing_requirements", prompt_res.stdout)
+            self.assertIn("contradictions", prompt_res.stdout)
+            self.assertIn("unrequested_behavior", prompt_res.stdout)
+            self.assertIn("openspec/specs/greeting/spec.md", prompt_res.stdout)
+            self.assertIn("src/greeting.py", prompt_res.stdout)
+            self.assertIn("tests/test_greeting.py", prompt_res.stdout)
+            self.assertIn("direct verifying assertion", prompt_res.stdout)
+
+            out_file = repo / "audit-prompt.md"
+            out_res = _run(
+                repo,
+                ["./spec", "audit", "--output", str(out_file)],
+                hide_openspec=True,
+            )
+            self.assertEqual(out_res.returncode, 0, out_res.stderr)
+            self.assertTrue(out_file.is_file())
+            self.assertIn("missing_requirements", out_file.read_text(encoding="utf-8"))
+
+            # Reject passing both --working-tree and --committed.
+            conflict_res = _run(
+                repo,
+                ["./spec", "audit", "--working-tree", "--committed"],
+                hide_openspec=True,
+            )
+            self.assertNotEqual(conflict_res.returncode, 0)
+
+            # Broken spec must fail validation gate before auditing.
+            _write(
+                repo,
+                "openspec/specs/greeting/spec.md",
+                VALID_SPEC.replace("SHALL", "might"),
+            )
+            bad_res = _run(repo, ["./spec", "audit"], hide_openspec=True)
+            self.assertNotEqual(bad_res.returncode, 0)
+
+    def test_sync_template_check_and_apply_preserves_project_files(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            upstream = base / "upstream-template"
+            upstream.mkdir()
+            downstream = base / "downstream-project"
+            downstream.mkdir()
+
+            # Build mock upstream template repo.
+            upstream_manifest = {
+                "schema_version": 1,
+                "template_repo": "https://github.com/mstream/openspec-template.git",
+                "template_branch": "main",
+                "synced_commit": "",
+                "template_managed_paths": [
+                    "AGENTS.md",
+                    "spec",
+                    ".githooks",
+                    ".agents/skills",
+                    "scripts/spec_cli.py",
+                ],
+                "merge_carefully_paths": [
+                    ".github/workflows/spec-guard.yml",
+                ],
+            }
+            _write(upstream, "openspec/template-sync.json", json.dumps(upstream_manifest, indent=2) + "\n")
+            _write(upstream, "AGENTS.md", "# AGENTS v2\n")
+            _write(upstream, "spec", "#!/usr/bin/env sh\necho spec-v2\n")
+            _write(upstream, ".githooks/pre-commit", "#!/usr/bin/env sh\nexit 0\n")
+            _write(upstream, ".agents/skills/spec-audit/SKILL.md", "---\nname: spec-audit\n---\n# v2\n")
+            _write(upstream, ".agents/skills/spec-extra/SKILL.md", "---\nname: spec-extra\n---\n# extra\n")
+            _write(
+                upstream,
+                ".github/workflows/spec-guard.yml",
+                "name: Guard\nruns-on: ubuntu-latest\n# upstream improvement\n",
+            )
+            _write(upstream, "scripts/spec_cli.py", "# spec_cli v2\n")
+            assert _run(upstream, ["git", "init", "-b", "main"]).returncode == 0
+            assert _run(upstream, ["git", "config", "user.name", "Template Author"]).returncode == 0
+            assert _run(upstream, ["git", "config", "user.email", "tpl@example.com"]).returncode == 0
+            assert _run(upstream, ["git", "add", "."]).returncode == 0
+            assert _run(upstream, ["git", "commit", "-m", "Upstream template v2"]).returncode == 0
+            upstream_sha = _run(upstream, ["git", "rev-parse", "HEAD"]).stdout.strip()
+
+            # Build downstream cloned project repo with customizations and project-owned files.
+            _init_git_repo(downstream)
+            downstream_manifest = dict(upstream_manifest)
+            downstream_manifest["synced_commit"] = "0000000"
+            _write(downstream, "openspec/template-sync.json", json.dumps(downstream_manifest, indent=2) + "\n")
+            _write(downstream, "AGENTS.md", "# AGENTS v1\n")
+            _write(downstream, ".agents/skills/spec-obsolete/SKILL.md", "# obsolete\n")
+            _write(
+                downstream,
+                ".github/workflows/spec-guard.yml",
+                "name: Guard\nruns-on: custom-arm-runner\n",
+            )
+            _write(downstream, "openspec/config.yaml", "schema: spec-as-source\ncustom: project\n")
+            _write(downstream, "openspec/specs/greeting/spec.md", VALID_SPEC)
+            _write(downstream, "src/greeting.py", VALID_CODE)
+            _write(downstream, "tests/test_greeting.py", VALID_TEST)
+            policy_before = (downstream / "openspec/spec-policy.json").read_text(encoding="utf-8")
+
+            # --check reports updates available (exit 0).
+            chk = _run(
+                downstream,
+                ["./spec", "sync-template", "--check", "--repo", str(upstream), "--branch", "main"],
+                hide_openspec=True,
+            )
+            self.assertEqual(chk.returncode, 0, chk.stderr)
+            self.assertIn("UPDATES AVAILABLE", chk.stdout)
+
+            # --check --strict exits 1 when updates are available.
+            chk_strict = _run(
+                downstream,
+                ["./spec", "sync-template", "--check", "--strict", "--repo", str(upstream), "--branch", "main"],
+                hide_openspec=True,
+            )
+            self.assertEqual(chk_strict.returncode, 1)
+
+            # --dry-run does not modify AGENTS.md.
+            dry = _run(
+                downstream,
+                ["./spec", "sync-template", "--dry-run", "--repo", str(upstream), "--branch", "main"],
+                hide_openspec=True,
+            )
+            self.assertEqual(dry.returncode, 0, dry.stderr)
+            self.assertEqual((downstream / "AGENTS.md").read_text(encoding="utf-8"), "# AGENTS v1\n")
+
+            # Apply updates (preserving real scripts/spec_cli.py afterwards would not matter, it's in temp dir).
+            apply_res = _run(
+                downstream,
+                ["./spec", "sync-template", "--repo", str(upstream), "--branch", "main"],
+                hide_openspec=True,
+            )
+            self.assertEqual(apply_res.returncode, 0, apply_res.stderr)
+            self.assertEqual((downstream / "AGENTS.md").read_text(encoding="utf-8"), "# AGENTS v2\n")
+            self.assertTrue((downstream / ".agents/skills/spec-extra/SKILL.md").is_file())
+            self.assertFalse((downstream / ".agents/skills/spec-obsolete/SKILL.md").exists())
+
+            # Merge-carefully file kept intact with diff printed.
+            self.assertEqual(
+                (downstream / ".github/workflows/spec-guard.yml").read_text(encoding="utf-8"),
+                "name: Guard\nruns-on: custom-arm-runner\n",
+            )
+            self.assertIn("custom-arm-runner", apply_res.stdout)
+            self.assertIn("upstream improvement", apply_res.stdout)
+
+            # Manifest records upstream SHA while preserving saved template_repo.
+            saved_manifest = json.loads((downstream / "openspec/template-sync.json").read_text(encoding="utf-8"))
+            self.assertEqual(saved_manifest["synced_commit"], upstream_sha)
+            self.assertEqual(saved_manifest["template_repo"], "https://github.com/mstream/openspec-template.git")
+
+            # Project-owned files are untouched.
+            self.assertEqual(
+                (downstream / "openspec/config.yaml").read_text(encoding="utf-8"),
+                "schema: spec-as-source\ncustom: project\n",
+            )
+            self.assertEqual((downstream / "openspec/spec-policy.json").read_text(encoding="utf-8"), policy_before)
+            self.assertEqual((downstream / "openspec/specs/greeting/spec.md").read_text(encoding="utf-8"), VALID_SPEC)
+            self.assertEqual((downstream / "src/greeting.py").read_text(encoding="utf-8"), VALID_CODE)
+            self.assertEqual((downstream / "tests/test_greeting.py").read_text(encoding="utf-8"), VALID_TEST)
+
+            # Re-checking via original CLI against updated downstream reports UP TO DATE even though
+            # merge-carefully file keeps local stack customization.
+            recheck = _run(
+                downstream,
+                [
+                    sys.executable,
+                    str(REPO_ROOT / "scripts/spec_cli.py"),
+                    "--root",
+                    str(downstream),
+                    "sync-template",
+                    "--check",
+                    "--strict",
+                    "--repo",
+                    str(upstream),
+                    "--branch",
+                    "main",
+                ],
+                hide_openspec=True,
+            )
+            self.assertEqual(recheck.returncode, 0, recheck.stdout + recheck.stderr)
+            self.assertIn("UP TO DATE", recheck.stdout)
 
 
 if __name__ == "__main__":

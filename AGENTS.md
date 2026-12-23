@@ -110,13 +110,14 @@ When asked to implement or apply a change:
    python3 scripts/spec_guard.py lock --agent "$SPEC_AGENT"
    ```
    (Optionally pass `--change-id <change-id>` to record provenance.)
-5. **Semantic self-audit (before locking & committing)**:
-   Perform an independent line-by-line audit (ideally via a fresh read-only review pass or subagent) comparing every added or modified canonical spec requirement and `#### Scenario:` against `src/` and `tests/`:
-   - Verify exact numeric values, signs (`+` vs `-`), units, and boundary inequalities (`<` vs `<=`).
+5. **Mandatory semantic audit (before locking, committing, pushing, or opening a PR)**:
+   Run `openspec validate --all --strict` (if installed) to finalize all canonical spec wording first, then you **MUST** run `/spec-audit` (`./spec audit` + a fresh read-only review subagent with zero prior implementation context — **no external LLM API key required**). Compare every added or modified canonical spec requirement and `#### Scenario:` against its owning `@generate` and `@test` files:
+   - Verify exact numeric values, signs (`+` vs `-`), units, thresholds, and boundary inequalities (`<` vs `<=`).
    - Verify test tolerances match the spec strictly (never looser than specified).
-   - Verify every scenario clause, edge case, and invalid/error input named in the spec has an explicit verifying assertion in the linked `@test` file(s).
-   - Verify no contradictions, unrequested behavior, or leftover removed APIs remain.
-   - If an LLM API key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY`) is configured locally, run `./spec finish --agent "$SPEC_AGENT" --semantic` (or `./spec check --semantic` after committing) to catch semantic drift before pushing.
+   - Verify every scenario clause, edge case, and invalid/error input named in the spec has a **direct verifying assertion inside the owning spec's declared `@test` file(s)** (indirect coverage in another capability's tests is NOT sufficient).
+   - Verify no contradictions (including after spec edits or length compressions), unrequested behavior, or leftover removed APIs remain.
+   - Loop until the fresh review subagent returns `PASS`. Never commit, push, or create a PR with an unresolved `FAIL`.
+   - In CI or API-key environments (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY`), `--semantic` remains optionally available for automated LLM auditing.
 6. **Verify zero drift and run tests**:
    ```bash
    python3 scripts/spec_guard.py verify --strict
@@ -154,3 +155,19 @@ Any canonical spec set should survive the Rebuild Test:
 3. Regenerate code and tests, lock with `scripts/spec_guard.py lock --agent "$SPEC_AGENT"`, verify zero drift, and run `./scripts/run-tests.sh`.
 
 If the fresh agent cannot reproduce equivalent behavior, the specification is underspecified — improve the spec rather than hiding knowledge in code comments or chat history.
+
+---
+
+## 8. Upstream Template Synchronization
+
+Repositories created from `mstream/openspec-template` track their upstream template baseline in `openspec/template-sync.json`.
+
+- **Check for updates**: When starting a new session or feature branch (if network access is available), or whenever asked to sync, run:
+  ```bash
+  ./spec sync-template --check
+  ```
+- **Apply updates safely**: Run `/spec-sync-template` (or `./spec sync-template`) to pull updates for `template_managed_paths` (`AGENTS.md`, `spec`, `.githooks/`, `.agents/skills/`, `docs/WORKFLOW.md`, `openspec/schemas/spec-as-source/`, `scripts/` tooling, and `.github/workflows/spec-semantic-audit.yml`) and update `synced_commit` in `openspec/template-sync.json`.
+- **Never overwrite project-owned files or stack customizations**:
+  - Project-owned files (`openspec/config.yaml`, `openspec/spec-policy.json`, `openspec/specs/`, `openspec/changes/`, `openspec/spec-lock.json`, `src/`, `tests/`, `.gitignore`, `README.md`) are protected and never modified by `./spec sync-template`.
+  - Files in `merge_carefully_paths` (such as `.github/workflows/spec-guard.yml`) are left untouched with a unified diff printed so you can selectively merge reusable workflow improvements without losing stack runner images or toolchain setup.
+- After syncing, run `./spec check` and commit the template sync cleanly.

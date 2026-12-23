@@ -11,6 +11,8 @@ The repository includes a **`./spec`** workflow CLI that orchestrates `git`, `op
 | `./spec new <change-id>` | Human | `git checkout -b feat/<change-id>` + `openspec new change <change-id>` (or template scaffold) |
 | `./spec propose [change-id]` | Human | `spec_guard.py validate --strict` + `openspec validate --all --strict` + `git add` + `git commit` |
 | `./spec finish [change-id] --agent <id>` | Agent | Archive change + `spec_guard.py lock` + `spec_guard.py verify --strict` + `openspec validate` + `./scripts/run-tests.sh` + optional `--semantic` drift audit + `git add` + `SPEC_AGENT=<id> git commit` |
+| `./spec audit` | Agent | Validate strictly (`spec_guard.py` + `openspec`) + generate local semantic drift audit bundle/prompt for a fresh read-only review subagent (**no API key required**) |
+| `./spec sync-template` | Anyone | Check (`--check`) or apply upstream template improvements from `openspec/template-sync.json` without overwriting project-owned files or stack customizations |
 | `./spec check` | Anyone | `spec_guard.py validate --strict` + `openspec validate --all --strict` + `spec_guard.py verify --strict` + `./scripts/run-tests.sh` + local semantic drift audit (auto when an LLM API key env var is set, or required via `--semantic`) |
 | `./spec push` | Anyone | `./spec check` (including `--semantic` / `--no-semantic` / `--base-ref`) + `git push -u origin <current-branch>` |
 | `./spec rebuild` | Anyone | Delete non-exempt files in `src/` & `tests/` + print Rebuild Test instructions |
@@ -80,7 +82,7 @@ Point your coding agent (Claude Code, Codex, Cursor, Copilot, Gemini, etc.) at `
          """Verifies [REQ-001]."""
          assert greet("Ada") == "Hello, Ada!"
      ```
-2. **Run a semantic self-audit** before finalizing: verify every changed requirement's exact signs, numeric values, tolerances, and error/edge-case scenarios are asserted in `tests/` with no contradictions or unrequested behavior (ideally via a fresh read-only review pass or subagent).
+2. **Run the mandatory local semantic audit** before finalizing: run `openspec validate --all --strict` (if installed) first to finalize spec wording, then invoke `/spec-audit` (`./spec audit` + a fresh read-only review subagent — **no external LLM API key required**). Verify every changed requirement's exact signs, numeric values, units, boundaries, strict tolerances, and direct verifying assertions in the owning spec's declared `@test` files with zero contradictions or unrequested behavior. Loop until `PASS`.
 3. **Archive, lock, verify, run tests, and commit in one command**:
    ```bash
    ./spec finish --agent claude-code
@@ -105,15 +107,17 @@ Runs `./spec check` (which automatically runs `scripts/semantic_audit.py` whenev
 
 ## 2. Antigravity Slash Commands
 
-`./spec init` scaffolds five repo-level Antigravity workspace skills under `.agents/skills/<name>/SKILL.md` (committed to git so fresh clones have them immediately) without modifying `openspec/config.yaml` or the `spec-as-source` schema:
+`./spec init` scaffolds seven repo-level Antigravity workspace skills under `.agents/skills/<name>/SKILL.md` (committed to git so fresh clones have them immediately) without modifying `openspec/config.yaml` or the `spec-as-source` schema:
 
 | Slash Command | Purpose |
 | --- | --- |
 | `/spec-bootstrap <target platform & tech stack>` | Configures a freshly cloned repo for your stack by updating `openspec/config.yaml`, `openspec/spec-policy.json`, optional test runner scripts, `.gitignore`, and `.github/workflows/spec-guard.yml` without modifying `src/` or `tests/`. |
 | `/spec-draft <change-id> [description]` | Runs `./spec new` if needed, asks clarifying questions, drafts `proposal.md`, delta specs, `design.md`, and `tasks.md`, and validates strictly without touching `src/` or `tests/`. |
 | `/spec-review [change-id or capability]` | Audits an active change or canonical spec for strict format compliance, unique `[REQ-XXX]` IDs, ambiguity, edge cases, and Rebuild Test readiness. |
-| `/spec-implement [change-id]` | Syncs canonical specs, generates code/tests with `GENERATED FROM SPEC:` headers and `[REQ-XXX]` traceability, and runs `./spec finish --agent antigravity`. |
+| `/spec-implement [change-id]` | Syncs canonical specs, generates code/tests with `GENERATED FROM SPEC:` headers and `[REQ-XXX]` traceability, requires `/spec-audit` to pass, and runs `./spec finish --agent antigravity`. |
 | `/spec-refine <capability> [change]` | Updates a small, focused canonical spec directly under `openspec/specs/`, validates strictly, and points you to `./spec propose --canonical` + `/spec-implement`. |
+| `/spec-audit [flags]` | Runs `./spec audit` and delegates to a fresh read-only review subagent (no external LLM API key required) to verify zero semantic drift before committing, pushing, or opening a PR. |
+| `/spec-sync-template [--check]` | Checks and applies reusable upstream template improvements from `openspec/template-sync.json` while preserving project-owned files and stack CI customizations. |
 
 Use `./spec init --force` to overwrite existing skill files with the latest defaults, or `./spec init --no-agent-skills` to skip scaffolding them.
 

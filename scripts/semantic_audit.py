@@ -44,6 +44,7 @@ Rules:
 - Use "FAIL" if ANY requirement is missing/untested, contradicted, or if there is material unrequested behavior.
 - Use "PASS" only when implementation and tests align closely with every requirement and scenario.
 - Keep findings concrete, citing requirement IDs and file paths.
+- Verify every #### Scenario: clause, boundary inequality, sign, unit, tolerance, and error/edge case has a direct verifying assertion in the owning spec's declared @test file(s) (indirect coverage in another capability's tests is NOT sufficient).
 """
 
 
@@ -83,14 +84,39 @@ def _truncate(text: str, limit: int) -> str:
     return text[:limit] + f"\n... [truncated {len(text) - limit} chars]"
 
 
-def _collect_context(
+TARGET_LINE_RE = re.compile(r"^\s*-\s+`@(generate|test)`\s+`([^`]+)`\s*$")
+
+
+def _parse_spec_targets(spec_path: Path) -> tuple[list[str], list[str]]:
+    """Extract declared @generate and @test relative paths from a canonical spec."""
+    code_targets: list[str] = []
+    test_targets: list[str] = []
+    if not spec_path.is_file():
+        return code_targets, test_targets
+    for line in spec_path.read_text(encoding="utf-8", errors="replace").splitlines():
+        match = TARGET_LINE_RE.match(line)
+        if not match:
+            continue
+        kind, rel = match.group(1), match.group(2).strip().lstrip("./")
+        if kind == "generate":
+            code_targets.append(rel)
+        else:
+            test_targets.append(rel)
+    return code_targets, test_targets
+
+
+def collect_audit_bundle(
     root: Path,
     base_ref: str,
     head_ref: str,
     *,
     working_tree: bool = False,
-) -> tuple[str, list[str]]:
-    """Collect changed specs, associated locked code/tests, and diff."""
+) -> tuple[str, list[str], dict[str, dict[str, list[str]]]]:
+    """Collect changed specs, associated code/test targets, diff, and target manifest.
+
+    Discovers specs from both `openspec/spec-lock.json` and canonical spec `### Targets`
+    sections so newly added or unlocked specs and targets are included before locking.
+    """
     policy_path = root / "openspec/spec-policy.json"
     policy = json.loads(policy_path.read_text(encoding="utf-8")) if policy_path.is_file() else {}
     spec_dir = str(policy.get("spec_dir", "openspec/specs")).rstrip("/")
@@ -147,6 +173,14 @@ def _collect_context(
         except json.JSONDecodeError:
             lock_specs = {}
 
+    canonical_targets: dict[str, tuple[list[str], list[str]]] = {}
+    spec_root = root / spec_dir
+    if spec_root.is_dir():
+        for spec_file in sorted(spec_root.rglob("spec.md")):
+            if spec_file.is_file():
+                rel = spec_file.relative_to(root).as_posix()
+                canonical_targets[rel] = _parse_spec_targets(spec_file)
+
     relevant_specs: set[str] = set()
     changed_set = set(changed_files)
     for f in changed_files:
@@ -164,11 +198,34 @@ def _collect_context(
         if spec_rel in changed_set or (owned_paths & changed_set):
             relevant_specs.add(spec_rel)
 
-    if not relevant_specs:
-        return "", []
+    for spec_rel, (declared_code, declared_tests) in canonical_targets.items():
+        owned_paths = set(declared_code) | set(declared_tests)
+        if spec_rel in changed_set or (owned_paths & changed_set):
+            relevant_specs.add(spec_rel)
 
+    if not relevant_specs:
+        return "", [], {}
+
+    sorted_specs = sorted(relevant_specs)
+    targets_by_spec: dict[str, dict[str, list[str]]] = {}
     parts: list[str] = ["## Git Diff (Scoped to Specs, Code, and Tests)", "```diff", _truncate(diff_text.strip(), MAX_DIFF_CHARS), "```", ""]
-    for spec_rel in sorted(relevant_specs):
+    for spec_rel in sorted_specs:
+        entry = lock_specs.get(spec_rel, {})
+        lock_code = entry.get("code", {})
+        lock_tests = entry.get("tests", {})
+        declared_code, declared_tests = canonical_targets.get(spec_rel, ([], []))
+
+        merged_code = set(declared_code)
+        if isinstance(lock_code, dict):
+            merged_code.update(lock_code.keys())
+        merged_tests = set(declared_tests)
+        if isinstance(lock_tests, dict):
+            merged_tests.update(lock_tests.keys())
+
+        code_list = sorted(merged_code)
+        test_list = sorted(merged_tests)
+        targets_by_spec[spec_rel] = {"code": code_list, "tests": test_list}
+
         spec_file = root / spec_rel
         if spec_file.is_file():
             parts.append(f"## Canonical Spec: `{spec_rel}`")
@@ -176,20 +233,71 @@ def _collect_context(
             parts.append(_truncate(spec_file.read_text(encoding="utf-8", errors="replace"), MAX_FILE_CHARS))
             parts.append("```")
             parts.append("")
-        entry = lock_specs.get(spec_rel, {})
-        for section_label, map_key in (("Generated Code", "code"), ("Generated Tests", "tests")):
-            file_map = entry.get(map_key, {})
-            if isinstance(file_map, dict):
-                for file_rel in sorted(file_map.keys()):
-                    fp = root / file_rel
-                    if fp.is_file():
-                        parts.append(f"## {section_label}: `{file_rel}`")
-                        parts.append("```")
-                        parts.append(_truncate(fp.read_text(encoding="utf-8", errors="replace"), MAX_FILE_CHARS))
-                        parts.append("```")
-                        parts.append("")
+        for section_label, file_list in (("Generated Code", code_list), ("Generated Tests", test_list)):
+            for file_rel in file_list:
+                fp = root / file_rel
+                if fp.is_file():
+                    parts.append(f"## {section_label}: `{file_rel}`")
+                    parts.append("```")
+                    parts.append(_truncate(fp.read_text(encoding="utf-8", errors="replace"), MAX_FILE_CHARS))
+                    parts.append("```")
+                    parts.append("")
 
-    return "\n".join(parts), sorted(relevant_specs)
+    return "\n".join(parts), sorted_specs, targets_by_spec
+
+
+def _collect_context(
+    root: Path,
+    base_ref: str,
+    head_ref: str,
+    *,
+    working_tree: bool = False,
+) -> tuple[str, list[str]]:
+    """Collect changed specs, associated locked code/tests, and diff."""
+    prompt_context, specs_checked, _ = collect_audit_bundle(
+        root,
+        base_ref,
+        head_ref,
+        working_tree=working_tree,
+    )
+    return prompt_context, specs_checked
+
+
+def build_local_agent_prompt(
+    prompt_context: str,
+    specs_checked: list[str],
+    targets_by_spec: dict[str, dict[str, list[str]]],
+    scope_desc: str,
+) -> str:
+    """Build a self-contained audit prompt for a fresh read-only local review subagent."""
+    lines = [
+        "# Local Spec-as-Source Semantic Drift Audit",
+        "",
+        f"Scope: `{scope_desc}`",
+        "",
+        "## System Instructions",
+        SYSTEM_PROMPT.strip(),
+        "",
+        "## Audit Checklist (Verify Every Item)",
+        "- Compare every added or modified requirement and `#### Scenario:` line-by-line against its owning `@generate` and `@test` files.",
+        "- Verify exact numeric values, signs (`+` vs `-`), units, thresholds, and boundary inequalities (`<` vs `<=`).",
+        "- Verify test tolerances match the spec strictly (never looser than specified).",
+        "- Verify every `#### Scenario:` clause, edge case, and invalid/error input has a **direct verifying assertion inside the owning spec's declared `@test` file(s)** (indirect coverage in another capability's tests is NOT sufficient).",
+        "- Verify no wording contradictions (including after spec edits or length compressions), no unrequested behavior, and no leftover removed APIs remain.",
+        "- Read the listed files directly from the repository if any section below is truncated.",
+        "",
+        "## Targets to Audit",
+    ]
+    for spec_rel in specs_checked:
+        targets = targets_by_spec.get(spec_rel, {"code": [], "tests": []})
+        lines.append(f"- Canonical spec: `{spec_rel}`")
+        for code_rel in targets.get("code", []):
+            lines.append(f"  - `@generate`: `{code_rel}`")
+        for test_rel in targets.get("tests", []):
+            lines.append(f"  - `@test`: `{test_rel}`")
+    lines.append("")
+    lines.append(prompt_context.rstrip())
+    return "\n".join(lines) + "\n"
 
 
 def extract_json_payload(raw_text: str) -> dict[str, object]:
