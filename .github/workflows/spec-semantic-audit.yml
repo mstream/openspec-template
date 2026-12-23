@@ -54,10 +54,12 @@ jobs:
         if: steps.check-key.outputs.enabled == 'true'
         continue-on-error: true
         run: |
+          set -o pipefail
           python3 scripts/semantic_audit.py \
             --base-ref "$BASE_SHA" \
             --head-ref "$HEAD_SHA" \
-            --output-markdown .semantic-audit-report.md
+            --output-markdown .semantic-audit-report.md \
+            2>&1 | tee .semantic-audit-output.log
 
       - name: Post or update PR comment
         if: |
@@ -101,5 +103,36 @@ jobs:
       - name: Fail if semantic drift was detected
         if: steps.check-key.outputs.enabled == 'true' && steps.audit.outcome == 'failure'
         run: |
-          echo "Semantic drift audit failed. Review the job summary or PR comment above." >&2
+          if [ -s .semantic-audit-report.md ]; then
+            cat .semantic-audit-report.md >&2
+            python3 - <<'PY'
+          import re
+          from pathlib import Path
+
+          def esc(s: str) -> str:
+              return s.replace("%", "%25").replace("\r", "%0D").replace("\n", "%0A")
+
+          report = Path(".semantic-audit-report.md").read_text(encoding="utf-8", errors="replace")
+          section = "Semantic Drift Audit"
+          emitted = False
+          for raw in report.splitlines():
+              line = raw.strip()
+              if line.startswith("### "):
+                  section = line[4:].strip()
+              elif line.startswith("- **Summary**:"):
+                  summary = re.sub(r"^- \*\*Summary\*\*:\s*", "", line)
+                  print(f"::error title=Semantic Drift Summary::{esc(summary)}")
+                  emitted = True
+              elif line.startswith("- ") and not line.startswith("- **"):
+                  print(f"::error title={esc(section)}::{esc(line[2:].strip())}")
+                  emitted = True
+          if not emitted:
+              print("::error title=Semantic Drift Audit::Semantic drift audit failed. See report output above.")
+          PY
+          elif [ -s .semantic-audit-output.log ]; then
+            cat .semantic-audit-output.log >&2
+            echo "::error title=Semantic Drift Audit::Audit command failed before generating a report. See output above."
+          else
+            echo "::error title=Semantic Drift Audit::Semantic drift audit failed with no report or output log."
+          fi
           exit 1
