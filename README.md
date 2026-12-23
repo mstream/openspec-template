@@ -17,7 +17,7 @@ A language-agnostic GitHub repository template combining **OpenSpec** with a **T
 | 2. Local Fast-Feedback Hooks | `.githooks/pre-commit`, `prepare-commit-msg`, `commit-msg`, `pre-push` | Direct human edits to `src/`/`tests/` (requires `SPEC_AGENT`), partial staging, missing `Generated-By:` trailers, pushing unlocked/drifted code |
 | 3. Deterministic Integrity Engine | `scripts/spec_guard.py` + `openspec/spec-lock.json` (Python 3 stdlib, zero pip deps) | Hash drift, orphan files, missing/wrong `GENERATED FROM SPEC:` headers, invalid spec format, untraced `[REQ-XXX]` requirements, code edits without spec updates, unarchived changes |
 | 4. CI Enforcement | `.github/workflows/spec-guard.yml` + `@fission-ai/openspec` strict CLI validation | Hook bypasses (`--no-verify`), cross-commit drift, schema regressions, failing test suites |
-| 5. Optional Semantic Audit | `.github/workflows/spec-semantic-audit.yml` + `scripts/semantic_audit.py` | Subtle semantic mismatches between spec intent and generated code/tests (runs automatically when `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY` secret is set) |
+| 5. Semantic Drift Audit | Local `/spec-audit` (`./spec audit` + fresh read-only review subagent, **no API key required**) + optional CI `.github/workflows/spec-semantic-audit.yml` | Subtle semantic mismatches between spec intent and generated code/tests (mandatory locally before committing/pushing/PR; optional automated CI check when `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY` is set) |
 
 ---
 
@@ -28,7 +28,7 @@ A language-agnostic GitHub repository template combining **OpenSpec** with a **T
    ```bash
    ./spec init
    ```
-   *(Runs `./scripts/setup.sh` and creates `.agents/skills/*/SKILL.md` for `/spec-bootstrap`, `/spec-draft`, `/spec-review`, `/spec-implement`, and `/spec-refine`.)*
+   *(Runs `./scripts/setup.sh` and creates `.agents/skills/*/SKILL.md` for `/spec-bootstrap`, `/spec-draft`, `/spec-review`, `/spec-implement`, `/spec-refine`, `/spec-audit`, and `/spec-sync-template`.)*
 3. *(Optional)* Install the OpenSpec CLI locally for interactive proposal/archive commands and local strict CLI validation:
    ```bash
    npm install -g @fission-ai/openspec@latest
@@ -50,10 +50,11 @@ A language-agnostic GitHub repository template combining **OpenSpec** with a **T
 ```text
 ├── spec                                       # Simplified workflow CLI orchestrating git, openspec, spec_guard, and tests
 ├── AGENTS.md                                  # Universal Spec-as-Source constitution for AI agents
-├── .agents/skills/                            # Repo-level Antigravity slash commands (/spec-bootstrap, /spec-draft, /spec-review, /spec-implement, /spec-refine)
+├── .agents/skills/                            # Repo-level Antigravity slash commands (/spec-bootstrap, /spec-draft, /spec-review, /spec-implement, /spec-refine, /spec-audit, /spec-sync-template)
 ├── openspec/
 │   ├── config.yaml                            # OpenSpec project config (uses `spec-as-source` schema)
 │   ├── spec-policy.json                       # Machine-readable enforcement policy for spec_guard.py
+│   ├── template-sync.json                     # Tracks upstream template commit & managed/merge-carefully paths
 │   ├── spec-lock.json                         # Deterministic SHA-256 lockfile binding specs <-> code <-> tests
 │   ├── schemas/spec-as-source/
 │   │   ├── schema.yaml                        # Custom OpenSpec workflow schema
@@ -96,8 +97,10 @@ Use the simplified **`./spec`** CLI to orchestrate `git`, `openspec`, `scripts/s
 ```bash
 ./spec new user-greeting                       # Human: branch + scaffold change
 ./spec propose                                 # Human: validate + commit spec proposal
+./spec audit                                   # Agent: validate + local read-only semantic drift audit (no API key)
 ./spec finish --agent claude-code              # Agent: archive + lock + verify + test + commit
 ./spec push                                    # Anyone: check + push branch with upstream
+./spec sync-template --check                   # Anyone: check for upstream template improvements
 ```
 
 Add `--dry-run` to preview the exact underlying commands without modifying anything, or run `./spec status` to see the next recommended step.
@@ -148,9 +151,11 @@ By default, `.github/workflows/spec-semantic-audit.yml` **skips cleanly** when n
 ./spec status                                  # Show sync status and next recommended step
 ./spec new <change-id>                         # Create branch and scaffold a new change
 ./spec propose [change-id]                     # Validate and commit spec proposal (--canonical for main specs)
-./spec finish [change-id] --agent claude-code  # Archive, lock, verify, test, and commit with provenance
-./spec check                                   # Run strict validation, drift checks, and tests (--quick to skip tests)
-./spec push                                    # Check and push current branch with upstream tracking
+./spec finish --agent claude-code              # Agent: archive + lock + verify + test + commit
+./spec audit                                   # Agent: validate + prepare local read-only semantic audit bundle (no API key)
+./spec sync-template --check                   # Anyone: check for upstream template improvements
+./spec check                                   # Anyone: validate + drift check + tests
+./spec push                                    # Anyone: check + push branch with upstream
 ./spec rebuild                                 # Clear generated files in src/ and tests/ for the Rebuild Test
 
 # Low-level commands (called under the hood by ./spec)

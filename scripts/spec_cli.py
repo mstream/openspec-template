@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 import argparse
+import difflib
+import json
 import os
 import re
 import shlex
 import shutil
 import subprocess
 import sys
+import tempfile
 from datetime import date
 from pathlib import Path
 
@@ -21,6 +24,43 @@ import spec_guard  # noqa: E402
 
 CHANGE_NAME_RE = re.compile(r"^[a-z0-9][a-z0-9._-]*$")
 DEFAULT_BRANCHES = frozenset({"main", "master"})
+
+DEFAULT_TEMPLATE_REPO = "https://github.com/mstream/openspec-template.git"
+DEFAULT_TEMPLATE_BRANCH = "main"
+TEMPLATE_SYNC_MANIFEST = "openspec/template-sync.json"
+TEMPLATE_SYNC_PROTECTED_EXACT = frozenset(
+    {
+        "openspec/config.yaml",
+        "openspec/spec-policy.json",
+        "openspec/spec-lock.json",
+        ".gitignore",
+        "README.md",
+    }
+)
+TEMPLATE_SYNC_PROTECTED_PREFIXES = ("src", "tests", "openspec/specs", "openspec/changes")
+TEMPLATE_SYNC_IGNORED_NAMES = frozenset({".git", "__pycache__", ".DS_Store"})
+TEMPLATE_SYNC_DEFAULT_MANAGED = (
+    "AGENTS.md",
+    "spec",
+    ".githooks",
+    ".agents/skills",
+    ".github/workflows/spec-semantic-audit.yml",
+    "docs/WORKFLOW.md",
+    "openspec/schemas/spec-as-source",
+    "scripts/spec_guard.py",
+    "scripts/spec_cli.py",
+    "scripts/semantic_audit.py",
+    "scripts/configure-github-ruleset.py",
+    "scripts/run-tests.sh",
+    "scripts/setup.sh",
+    "scripts/tests",
+)
+TEMPLATE_SYNC_DEFAULT_MERGE = (
+    ".github/workflows/spec-guard.yml",
+    ".github/pull_request_template.md",
+    ".gitattributes",
+    ".vscode/settings.json",
+)
 
 AGENT_SKILLS: dict[str, str] = {
     "spec-bootstrap": """---
@@ -41,6 +81,7 @@ Configure this repository for a target platform and tech stack so specs, local c
 - Do NOT create or edit anything under `src/`, `tests/`, `openspec/specs/`, or `openspec/spec-lock.json`.
 - Do NOT disable or weaken enforcement flags in `openspec/spec-policy.json` (only update `test_command` and, if strictly required, `binary_extensions_skip_header`).
 - Do NOT modify `openspec/schemas/spec-as-source/schema.yaml` or remove OpenSpec / `spec_guard.py` CI gates.
+- Keep `openspec/template-sync.json` intact so future upstream template improvements can be synced with `/spec-sync-template` without overwriting bootstrapped stack files.
 - Do NOT pass `--no-verify` to `git commit` or `git push`.
 - Ensure the configured `test_command` (or optional wrapper script) exits `0` cleanly with an informative skip message when no build manifest or project files exist yet, so `./spec check` and CI pass immediately before the first feature is implemented.
 
@@ -232,24 +273,127 @@ Execute the approved specification strictly under the Spec-as-Source contract in
    - Include the exact `GENERATED FROM SPEC:` header comment in the first 20 lines of every generated file.
    - Reference every `[REQ-XXX]` ID in its owning `@test` file(s) (e.g., in test names, docstrings, or comments directly on the verifying test).
 
-4. **Semantic self-audit (before finishing)**:
-   - Perform an independent line-by-line audit (ideally via a fresh read-only review pass or subagent to avoid confirmation bias) comparing every added or modified canonical spec requirement and `#### Scenario:` against `src/` and `tests/`:
-     - Verify exact numeric values, signs (`+` vs `-`), units, and boundary inequalities (`<` vs `<=`).
-     - Verify test tolerances match the spec strictly (never looser than specified).
-     - Verify every scenario clause, edge case, and invalid/error input named in the spec has an explicit verifying assertion in the linked `@test` file(s).
-     - Verify no contradictions, unrequested behavior, or leftover removed APIs remain.
-   - If an LLM API key (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY`) is configured locally, run `./spec finish [change-id] --agent antigravity --semantic` (or `./spec check --semantic` after committing) to catch semantic drift before pushing.
+4. **Mandatory semantic audit (before finishing)**:
+   - Run `openspec validate --all --strict` (if installed) to finalize all canonical spec wording first so no edits happen after auditing.
+   - You **MUST** run `/spec-audit` (via `./spec audit` and a fresh read-only review subagent — no external LLM API key required) against every changed canonical spec and its declared `@generate` / `@test` files.
+   - Verify exact numeric values, signs (`+` vs `-`), units, thresholds, boundary inequalities (`<` vs `<=`), strict test tolerances, direct verifying assertions inside the owning spec's declared `@test` file(s) for every `#### Scenario:` clause and error/edge case, and zero contradictions or unrequested behavior.
+   - Resolve every finding and re-run `/spec-audit` until the fresh review subagent returns `PASS`. Never finish, commit, push, or open a PR with an unresolved `FAIL`.
+   - In CI or API-key environments (`ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, or `GEMINI_API_KEY`), `--semantic` remains optionally available for automated LLM auditing.
 
 5. **Archive, lock, verify, test, and commit**:
    - Run:
      ```bash
      ./spec finish [change-id] --agent antigravity
      ```
-     (Pass `--semantic` to run the local LLM semantic drift audit before committing, `--no-commit` if the user explicitly asked not to commit, or `--reason "<explanation>"` for a pure bugfix regeneration where the canonical spec was already exact and unambiguous.)
+     (Pass `--semantic` to additionally run the optional API-key LLM semantic drift audit before committing, `--no-commit` if the user explicitly asked not to commit, or `--reason "<explanation>"` for a pure bugfix regeneration where the canonical spec was already exact and unambiguous.)
    - Fix any strict validation, drift, header, traceability, semantic audit, or test failures and re-run until green.
 
 6. **Summarize results**:
-   - Report the archived change ID (if any), generated/updated files, verified `[REQ-XXX]` IDs, test suite outcome, and remind the user the next step is `./spec push`.
+   - Report the archived change ID (if any), generated/updated files, verified `[REQ-XXX]` IDs, semantic audit verdict (`PASS`), test suite outcome, and remind the user the next step is `./spec push`.
+""",
+    "spec-audit": """---
+name: spec-audit
+description: >-
+  Runs a mandatory local agent-driven semantic drift audit via ./spec audit and a fresh
+  read-only review subagent (no external LLM API key required) before committing, pushing,
+  or creating a pull request. Use when verifying generated code and tests against specs.
+argument-hint: "[--base-ref <ref> | --committed | --working-tree]"
+---
+
+# Local Agent-Driven Semantic Drift Audit
+
+Verify that every changed canonical specification and its linked `@generate` and `@test` files are semantically aligned — using a **fresh read-only review subagent** so no external LLM API key is required locally.
+
+## Guardrails
+- Do NOT edit files inside the review subagent; the review subagent MUST run read-only with zero prior implementation context.
+- Do NOT skip or weaken any finding; every `FAIL` finding MUST be resolved before committing, pushing, or opening a pull request.
+- Do NOT rely on indirect coverage in another capability's tests — every `#### Scenario:` clause must be asserted directly in the owning spec's declared `@test` file(s).
+- Do NOT pass `--no-verify` to `git commit` or `git push`.
+
+## Steps
+
+1. **Validate specs and collect audit scope**:
+   - Run:
+     ```bash
+     ./spec audit [flags]
+     ```
+     This runs `spec_guard.py validate --strict` and `openspec validate --all --strict` (when installed) first, so all spec wording is finalized before auditing, and lists the changed canonical specs with their `@generate` and `@test` files.
+   - If validation fails, fix the spec errors first and re-run `./spec audit`.
+   - If `./spec audit` reports no changed canonical specs or linked generated files, report `PASS` (nothing to audit) and stop.
+
+2. **Generate the self-contained audit prompt**:
+   - Run `./spec audit [flags] --prompt` (or `./spec audit [flags] --output <scratch-file>` for large diffs) to build the exact review prompt containing the strict JSON rubric, git diff, canonical specs, and target file contents.
+
+3. **Launch a fresh read-only review subagent**:
+   - Start a fresh read-only review subagent with zero prior implementation context.
+   - Provide the full audit prompt from step 2 and instruct the subagent to read any truncated spec, `@generate`, or `@test` files directly from disk.
+   - Instruct the subagent to return **strict JSON only** matching:
+     ```json
+     {
+       "status": "PASS" | "FAIL",
+       "summary": "Concise 1-3 sentence verdict.",
+       "missing_requirements": ["[REQ-XXX] ..."],
+       "contradictions": ["[REQ-XXX] ..."],
+       "unrequested_behavior": ["..."]
+     }
+     ```
+
+4. **Check every audit criterion**:
+   - Exact numeric values, signs (`+` vs `-`), units, thresholds, and boundary inequalities (`<` vs `<=`).
+   - Test tolerances match the spec strictly (never looser than specified).
+   - Every `#### Scenario:` clause, edge case, and invalid/error input has a **direct verifying assertion in the owning spec's declared `@test` file(s)**.
+   - Zero wording contradictions (including after spec edits or length compressions), zero unrequested behavior, and zero leftover removed APIs.
+
+5. **Loop until `PASS`**:
+   - If status is `FAIL`, fix the spec or regenerate the affected code/tests, re-run `./spec check` (and `openspec validate --all --strict` if installed), and repeat steps 1–4 with a **new** fresh read-only review subagent until it returns `PASS`.
+   - Report the final JSON verdict (`PASS` or `FAIL`) and specs audited clearly to the user.
+""",
+    "spec-sync-template": """---
+name: spec-sync-template
+description: >-
+  Checks and applies upstream Spec-as-Source template improvements configured in
+  openspec/template-sync.json without overwriting project-specific config, specs, code,
+  tests, or stack CI setup. Use when syncing a cloned project with template updates.
+argument-hint: "[--check | --repo <url> | --branch <branch>]"
+---
+
+# Sync Upstream Spec-as-Source Template
+
+Pull reusable workflow, hook, CLI, schema, and skill improvements from the upstream template configured in `openspec/template-sync.json` while keeping all project-owned files untouched.
+
+## Guardrails
+- Do NOT overwrite project-owned files (`openspec/config.yaml`, `openspec/spec-policy.json`, `openspec/specs/`, `openspec/changes/`, `openspec/spec-lock.json`, `src/`, `tests/`, `.gitignore`, `README.md`).
+- Do NOT blindly overwrite `merge_carefully_paths` (especially `.github/workflows/spec-guard.yml`) — preserve stack runner images, toolchain setup, and custom test steps.
+- Do NOT pass `--no-verify` to `git commit` or `git push`.
+
+## Steps
+
+1. **Inspect template sync configuration**:
+   - Read `openspec/template-sync.json`.
+   - If this repository IS the upstream template itself (same `origin` repo and empty `synced_commit`), stop and inform the user there is nothing to sync.
+
+2. **Check for available upstream updates**:
+   - Run:
+     ```bash
+     ./spec sync-template --check
+     ```
+   - If it reports `UP TO DATE`, inform the user and stop.
+
+3. **Apply template-managed updates**:
+   - Run:
+     ```bash
+     ./spec sync-template
+     ```
+   - This updates only `template_managed_paths` and records the new `synced_commit` in `openspec/template-sync.json`.
+
+4. **Review `merge_carefully_paths` diffs**:
+   - Inspect any unified diffs printed for `merge_carefully_paths` (such as `.github/workflows/spec-guard.yml`, `.github/pull_request_template.md`, `.gitattributes`, `.vscode/settings.json`).
+   - Selectively merge reusable workflow improvements while keeping all project-specific stack customizations intact.
+
+5. **Verify and summarize**:
+   - Run `./spec check` to verify strict validation, guard unit tests, and project tests all pass.
+   - Verify `git status` shows no unintended changes under `src/`, `tests/`, or `openspec/specs/`.
+   - Summarize updated files, any carefully merged diffs, and remind the user to commit the sync changes cleanly.
 """,
     "spec-refine": """---
 name: spec-refine
@@ -1150,6 +1294,438 @@ def cmd_rebuild(root: Path, args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_audit(root: Path, args: argparse.Namespace) -> int:
+    if args.working_tree and args.committed:
+        print("ERROR: Cannot pass both --working-tree and --committed.", file=sys.stderr)
+        return 1
+
+    policy = spec_guard.load_policy(root)
+    if args.working_tree:
+        use_working_tree = True
+    elif args.committed:
+        use_working_tree = False
+    else:
+        dirty_paths = _get_dirty_paths(root)
+        use_working_tree = any(
+            spec_guard.is_under_dir(p, policy.spec_dir) or spec_guard.is_managed_path(p, policy)
+            for p in dirty_paths
+        )
+
+    if not args.skip_validate:
+        rc = _run_guard(root, ["validate", "--strict"], dry_run=args.dry_run)
+        if rc != 0:
+            print("Fix strict validation errors before running the semantic audit.", file=sys.stderr)
+            return rc
+        rc = _run_openspec_validate(root, policy, dry_run=args.dry_run)
+        if rc != 0:
+            print("Fix OpenSpec CLI validation errors before running the semantic audit.", file=sys.stderr)
+            return rc
+
+    import semantic_audit
+
+    resolved_base = _resolve_semantic_base_ref(root, args.base_ref, working_tree=use_working_tree)
+    prompt_context, specs_checked, targets_by_spec = semantic_audit.collect_audit_bundle(
+        root,
+        resolved_base,
+        "HEAD",
+        working_tree=use_working_tree,
+    )
+
+    if not specs_checked:
+        print("Semantic audit: no canonical specs or linked generated files changed (nothing to audit).")
+        return 0
+
+    if resolved_base:
+        short_base = resolved_base[:12]
+        scope_desc = f"working-tree vs {short_base}" if use_working_tree else f"{short_base}..HEAD"
+    else:
+        scope_desc = "full working-tree snapshot" if use_working_tree else "full repository snapshot"
+
+    full_prompt = semantic_audit.build_local_agent_prompt(
+        prompt_context,
+        specs_checked,
+        targets_by_spec,
+        scope_desc,
+    )
+
+    output_path_str = ""
+    if args.output:
+        raw_out = Path(args.output)
+        out_path = raw_out if raw_out.is_absolute() else (root / raw_out)
+        output_path_str = str(out_path)
+        if args.dry_run:
+            print(f"[dry-run] Would write audit prompt ({len(full_prompt)} chars) to {output_path_str}")
+        else:
+            out_path.parent.mkdir(parents=True, exist_ok=True)
+            out_path.write_text(full_prompt, encoding="utf-8")
+
+    if args.prompt:
+        print(full_prompt, end="" if full_prompt.endswith("\n") else "\n")
+        return 0
+
+    print("Local Semantic Drift Audit Bundle")
+    print("=" * 33)
+    print(f"Scope:       {scope_desc}")
+    print(f"Specs:       {len(specs_checked)} changed canonical spec(s)")
+    print(f"Prompt size: {len(full_prompt)} chars")
+    if output_path_str:
+        status = "Would write to" if args.dry_run else "Written to"
+        print(f"Prompt file: {status} {output_path_str}")
+    print("")
+    print("Targets to audit:")
+    for spec_rel in specs_checked:
+        print(f"  - {spec_rel}")
+        targets = targets_by_spec.get(spec_rel, {"code": [], "tests": []})
+        for code_rel in targets.get("code", []):
+            print(f"      @generate: {code_rel}")
+        for test_rel in targets.get("tests", []):
+            print(f"      @test:     {test_rel}")
+    print("")
+    print("Next step (no external LLM API key required):")
+    print("  1. Generate the full review prompt via `./spec audit --prompt` (or `--output <file>`).")
+    print("  2. Launch a FRESH read-only review subagent (zero prior implementation context) with that prompt.")
+    print("  3. Require strict JSON output verifying every requirement, numeric value/sign/unit, boundary,")
+    print("     tolerance, and direct @test assertion inside each owning spec's declared @test file(s).")
+    print("  4. Resolve every FAIL finding, re-run `./spec check`, and re-audit until status is PASS")
+    print("     before committing, pushing, or creating a pull request.")
+    return 0
+
+
+def _normalize_git_remote(url: str) -> str:
+    raw = url.strip().rstrip("/")
+    if raw.endswith(".git"):
+        raw = raw[:-4]
+    if raw.startswith("git@"):
+        # git@github.com:owner/repo -> github.com/owner/repo
+        raw = raw[4:].replace(":", "/", 1)
+    elif raw.startswith("ssh://git@"):
+        raw = raw[len("ssh://git@") :]
+    elif raw.startswith("https://"):
+        raw = raw[len("https://") :]
+        if "@" in raw.split("/", 1)[0]:
+            raw = raw.split("@", 1)[1]
+    elif raw.startswith("http://"):
+        raw = raw[len("http://") :]
+    return raw.lower()
+
+
+def _is_protected_template_sync_path(rel_path: str) -> bool:
+    rel = spec_guard.normalize_rel_path(rel_path).rstrip("/")
+    if not rel or rel.startswith("/") or rel == "..":
+        return True
+    parts = Path(rel).parts
+    if ".." in parts:
+        return True
+    if rel in TEMPLATE_SYNC_PROTECTED_EXACT:
+        return True
+    for prefix in TEMPLATE_SYNC_PROTECTED_PREFIXES:
+        if rel == prefix or rel.startswith(prefix + "/"):
+            return True
+    return False
+
+
+def _should_ignore_template_file(path: Path) -> bool:
+    if any(part in TEMPLATE_SYNC_IGNORED_NAMES for part in path.parts):
+        return True
+    return path.suffix in (".pyc", ".pyo")
+
+
+def _expand_sync_files(base_root: Path, entry_rel: str) -> tuple[dict[str, Path], bool]:
+    """Expand a relative file or directory path into {normalized_rel: abs_path} and is_dir."""
+    rel = spec_guard.normalize_rel_path(entry_rel).rstrip("/")
+    target = base_root / rel
+    if not target.exists():
+        return {}, False
+    if target.is_file():
+        if _should_ignore_template_file(Path(rel)):
+            return {}, False
+        return {rel: target}, False
+    files: dict[str, Path] = {}
+    for p in sorted(target.rglob("*")):
+        if not p.is_file():
+            continue
+        p_rel = p.relative_to(base_root)
+        if _should_ignore_template_file(p_rel):
+            continue
+        files[spec_guard.normalize_rel_path(p_rel.as_posix())] = p
+    return files, True
+
+
+def _load_template_sync_manifest(root: Path) -> dict[str, object]:
+    manifest_path = root / TEMPLATE_SYNC_MANIFEST
+    if manifest_path.is_file():
+        try:
+            data = json.loads(manifest_path.read_text(encoding="utf-8"))
+            if isinstance(data, dict):
+                return data
+        except json.JSONDecodeError:
+            pass
+    return {
+        "schema_version": 1,
+        "template_repo": DEFAULT_TEMPLATE_REPO,
+        "template_branch": DEFAULT_TEMPLATE_BRANCH,
+        "synced_commit": "",
+        "template_managed_paths": list(TEMPLATE_SYNC_DEFAULT_MANAGED),
+        "merge_carefully_paths": list(TEMPLATE_SYNC_DEFAULT_MERGE),
+    }
+
+
+def _unified_file_diff(local_path: Path, upstream_path: Path, rel: str) -> str:
+    try:
+        local_lines = (
+            local_path.read_text(encoding="utf-8").splitlines(keepends=True)
+            if local_path.is_file()
+            else []
+        )
+        upstream_lines = upstream_path.read_text(encoding="utf-8").splitlines(keepends=True)
+    except UnicodeDecodeError:
+        return f"(binary file differs: {rel})\n"
+    diff = list(
+        difflib.unified_diff(
+            local_lines,
+            upstream_lines,
+            fromfile=f"a/{rel} (local)",
+            tofile=f"b/{rel} (upstream)",
+        )
+    )
+    return "".join(diff)
+
+
+def cmd_sync_template(root: Path, args: argparse.Namespace) -> int:
+    manifest = _load_template_sync_manifest(root)
+    manifest_repo = str(manifest.get("template_repo") or DEFAULT_TEMPLATE_REPO).strip()
+    manifest_branch = str(manifest.get("template_branch") or DEFAULT_TEMPLATE_BRANCH).strip()
+    synced_commit = str(manifest.get("synced_commit") or "").strip()
+
+    fetch_repo = args.repo.strip() or manifest_repo
+    fetch_branch = args.branch.strip() or manifest_branch
+
+    if not args.repo.strip() and not synced_commit:
+        origin_proc = spec_guard.run_git(root, "config", "--get", "remote.origin.url", check=False)
+        origin_url = origin_proc.stdout.strip() if origin_proc.returncode == 0 else ""
+        if origin_url and _normalize_git_remote(origin_url) == _normalize_git_remote(fetch_repo):
+            print(
+                f"This repository appears to be the upstream template itself ({origin_url}); "
+                "nothing to sync."
+            )
+            return 0
+
+    with tempfile.TemporaryDirectory(prefix="openspec-template-sync-") as tmp:
+        clone_dir = Path(tmp) / "template"
+        is_local = Path(fetch_repo).exists()
+        clone_cmd = ["git", "clone"]
+        if not is_local:
+            clone_cmd.extend(["--depth", "1"])
+        clone_cmd.extend(["--single-branch", "--branch", fetch_branch, fetch_repo, str(clone_dir)])
+        clone_res = subprocess.run(clone_cmd, text=True, capture_output=True, check=False)
+        if clone_res.returncode != 0:
+            print(f"ERROR: Failed to fetch template `{fetch_repo}` (branch `{fetch_branch}`):", file=sys.stderr)
+            if clone_res.stderr.strip():
+                print(clone_res.stderr.strip(), file=sys.stderr)
+            return 1
+
+        rev_proc = subprocess.run(
+            ["git", "-C", str(clone_dir), "rev-parse", "HEAD"],
+            text=True,
+            capture_output=True,
+            check=False,
+        )
+        if rev_proc.returncode != 0 or not rev_proc.stdout.strip():
+            print("ERROR: Could not determine upstream template commit SHA.", file=sys.stderr)
+            return 1
+        upstream_sha = rev_proc.stdout.strip()
+
+        upstream_manifest_path = clone_dir / TEMPLATE_SYNC_MANIFEST
+        upstream_manifest: dict[str, object] = {}
+        if upstream_manifest_path.is_file():
+            try:
+                loaded = json.loads(upstream_manifest_path.read_text(encoding="utf-8"))
+                if isinstance(loaded, dict):
+                    upstream_manifest = loaded
+            except json.JSONDecodeError:
+                upstream_manifest = {}
+
+        raw_managed = upstream_manifest.get("template_managed_paths") or manifest.get("template_managed_paths") or list(TEMPLATE_SYNC_DEFAULT_MANAGED)
+        raw_merge = upstream_manifest.get("merge_carefully_paths") or manifest.get("merge_carefully_paths") or list(TEMPLATE_SYNC_DEFAULT_MERGE)
+
+        managed_entries = [
+            spec_guard.normalize_rel_path(str(p)).rstrip("/")
+            for p in raw_managed
+            if not _is_protected_template_sync_path(str(p))
+        ]
+        merge_entries = [
+            spec_guard.normalize_rel_path(str(p)).rstrip("/")
+            for p in raw_merge
+            if not _is_protected_template_sync_path(str(p))
+        ]
+
+        added: list[str] = []
+        modified: list[str] = []
+        removed: list[str] = []
+        upstream_file_map: dict[str, Path] = {}
+        managed_dirs: list[str] = []
+
+        for entry in managed_entries:
+            up_files, up_is_dir = _expand_sync_files(clone_dir, entry)
+            loc_files, loc_is_dir = _expand_sync_files(root, entry)
+            if not up_files and not up_is_dir:
+                continue
+            if up_is_dir:
+                managed_dirs.append(entry)
+            for rel, up_path in sorted(up_files.items()):
+                if _is_protected_template_sync_path(rel):
+                    continue
+                upstream_file_map[rel] = up_path
+                loc_path = root / rel
+                if not loc_path.is_file():
+                    added.append(rel)
+                elif loc_path.read_bytes() != up_path.read_bytes():
+                    modified.append(rel)
+            if up_is_dir and loc_is_dir:
+                for rel in sorted(loc_files.keys()):
+                    if _is_protected_template_sync_path(rel):
+                        continue
+                    if rel not in up_files:
+                        removed.append(rel)
+
+        added = sorted(set(added))
+        modified = sorted(set(modified))
+        removed = sorted(set(removed))
+
+        merge_diffs: list[tuple[str, str, Path]] = []
+        for entry in merge_entries:
+            up_files, _ = _expand_sync_files(clone_dir, entry)
+            for rel, up_path in sorted(up_files.items()):
+                if _is_protected_template_sync_path(rel):
+                    continue
+                loc_path = root / rel
+                if not loc_path.is_file() or loc_path.read_bytes() != up_path.read_bytes():
+                    merge_diffs.append((rel, _unified_file_diff(loc_path, up_path, rel), up_path))
+
+        managed_changed = bool(added or modified or removed)
+        if synced_commit == upstream_sha and not managed_changed:
+            has_updates = False
+        else:
+            has_updates = bool(managed_changed or (synced_commit != upstream_sha))
+
+        print("Upstream Template Sync")
+        print("=" * 22)
+        print(f"Template repo:   {fetch_repo} ({fetch_branch})")
+        print(f"Local commit:    {synced_commit or '(not yet synced)'}")
+        print(f"Upstream commit: {upstream_sha}")
+        print(f"Managed changes: +{len(added)} added, ~{len(modified)} modified, -{len(removed)} removed")
+        for rel in added:
+            print(f"  + {rel}")
+        for rel in modified:
+            print(f"  ~ {rel}")
+        for rel in removed:
+            print(f"  - {rel}")
+        if merge_diffs:
+            print(f"Merge-carefully differences ({len(merge_diffs)}):")
+            for rel, _, _ in merge_diffs:
+                print(f"  ! {rel}")
+        print("")
+
+        if args.check:
+            if has_updates:
+                print("Status: UPDATES AVAILABLE (run `./spec sync-template` to apply managed updates).")
+                return 1 if args.strict else 0
+            if merge_diffs:
+                print("Status: UP TO DATE (merge-carefully files have local differences — review only if desired).")
+            else:
+                print("Status: UP TO DATE")
+            return 0
+
+        if args.dry_run:
+            print(
+                f"[dry-run] Would apply {len(added)} added, {len(modified)} modified, "
+                f"and {len(removed)} removed managed file(s)."
+            )
+            if args.include_merge_carefully and merge_diffs:
+                print(f"[dry-run] Would overwrite {len(merge_diffs)} merge-carefully file(s).")
+            elif merge_diffs:
+                print("[dry-run] Would leave merge-carefully file(s) untouched and print diffs.")
+            print(f"[dry-run] Would update {TEMPLATE_SYNC_MANIFEST} synced_commit={upstream_sha}.")
+            for rel, diff_text, _ in merge_diffs:
+                print(f"\n--- Diff for {rel} ---")
+                print(diff_text.rstrip())
+            return 0
+
+        for rel in added + modified:
+            src_file = upstream_file_map[rel]
+            dst_file = root / rel
+            dst_file.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copy2(src_file, dst_file)
+
+        for rel in removed:
+            target = root / rel
+            if target.is_file():
+                target.unlink()
+
+        for dir_rel in managed_dirs:
+            base = root / dir_rel
+            if not base.is_dir():
+                continue
+            for dirpath, _, _ in os.walk(base, topdown=False):
+                current = Path(dirpath)
+                if current == base:
+                    continue
+                if not any(current.iterdir()):
+                    current.rmdir()
+
+        if args.include_merge_carefully:
+            for rel, _, up_path in merge_diffs:
+                dst_file = root / rel
+                dst_file.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(up_path, dst_file)
+            if merge_diffs:
+                print(f"Overwrote {len(merge_diffs)} merge-carefully file(s) per --include-merge-carefully.")
+        elif merge_diffs:
+            print("Left merge-carefully file(s) untouched to preserve local stack customizations.")
+            print("Review and selectively merge any reusable improvements below:")
+            for rel, diff_text, _ in merge_diffs:
+                print(f"\n--- Diff for {rel} ---")
+                print(diff_text.rstrip())
+            print("")
+
+        exec_candidates: list[Path] = []
+        spec_bin = root / "spec"
+        if spec_bin.is_file():
+            exec_candidates.append(spec_bin)
+        hooks_dir = root / ".githooks"
+        if hooks_dir.is_dir():
+            exec_candidates.extend(p for p in hooks_dir.iterdir() if p.is_file())
+        scripts_dir = root / "scripts"
+        if scripts_dir.is_dir():
+            exec_candidates.extend(p for p in scripts_dir.glob("*.sh") if p.is_file())
+            exec_candidates.extend(p for p in scripts_dir.glob("*.py") if p.is_file())
+        for exe in exec_candidates:
+            try:
+                mode = exe.stat().st_mode
+                exe.chmod(mode | 0o111)
+            except OSError:
+                pass
+
+        updated_manifest = {
+            "schema_version": 1,
+            "template_repo": manifest_repo,
+            "template_branch": manifest_branch,
+            "synced_commit": upstream_sha,
+            "template_managed_paths": managed_entries,
+            "merge_carefully_paths": merge_entries,
+        }
+        manifest_path = root / TEMPLATE_SYNC_MANIFEST
+        manifest_path.parent.mkdir(parents=True, exist_ok=True)
+        manifest_path.write_text(json.dumps(updated_manifest, indent=2) + "\n", encoding="utf-8")
+
+        print(f"Updated {TEMPLATE_SYNC_MANIFEST} (synced_commit={upstream_sha}).")
+        print("Next steps:")
+        print("  1. Review `git diff` (and merge any merge-carefully diffs worth adopting).")
+        print("  2. Run `./spec check` to verify strict validation and tests.")
+        print("  3. Commit the template sync changes.")
+        return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     common = argparse.ArgumentParser(add_help=False)
     common.add_argument(
@@ -1268,6 +1844,71 @@ def build_parser() -> argparse.ArgumentParser:
     p_rebuild = sub.add_parser("rebuild", parents=[common], help="Remove generated files in src/ and tests/ for the Rebuild Test.")
     p_rebuild.add_argument("--yes", "-y", action="store_true", help="Skip interactive confirmation prompt.")
     p_rebuild.set_defaults(func=cmd_rebuild)
+
+    p_audit = sub.add_parser(
+        "audit",
+        parents=[common],
+        help="Prepare a local agent-driven semantic drift audit bundle (no API key required).",
+    )
+    p_audit.add_argument("--base-ref", default="", help="Base git ref for diff comparison.")
+    p_audit.add_argument(
+        "--working-tree",
+        action="store_true",
+        help="Audit working tree changes (staged, unstaged, and untracked) against base ref.",
+    )
+    p_audit.add_argument(
+        "--committed",
+        action="store_true",
+        help="Audit only committed changes in base_ref..HEAD.",
+    )
+    p_audit.add_argument(
+        "--prompt",
+        action="store_true",
+        help="Print the full self-contained review prompt for a fresh read-only subagent.",
+    )
+    p_audit.add_argument(
+        "--output",
+        default="",
+        help="Write the full self-contained review prompt to this file path.",
+    )
+    p_audit.add_argument(
+        "--skip-validate",
+        action="store_true",
+        help="Skip running spec_guard.py validate --strict and openspec validate --all --strict first.",
+    )
+    p_audit.set_defaults(func=cmd_audit)
+
+    p_sync = sub.add_parser(
+        "sync-template",
+        parents=[common],
+        help="Check or apply upstream Spec-as-Source template improvements.",
+    )
+    p_sync.add_argument(
+        "--check",
+        action="store_true",
+        help="Check for upstream updates without modifying local files.",
+    )
+    p_sync.add_argument(
+        "--strict",
+        action="store_true",
+        help="With --check, exit with code 1 when upstream updates are available.",
+    )
+    p_sync.add_argument(
+        "--repo",
+        default="",
+        help="Override upstream template git URL or local git path (does not change saved manifest).",
+    )
+    p_sync.add_argument(
+        "--branch",
+        default="",
+        help="Override upstream template branch (does not change saved manifest).",
+    )
+    p_sync.add_argument(
+        "--include-merge-carefully",
+        action="store_true",
+        help="Also overwrite merge_carefully_paths instead of only printing diffs.",
+    )
+    p_sync.set_defaults(func=cmd_sync_template)
 
     return parser
 
